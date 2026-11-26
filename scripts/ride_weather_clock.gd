@@ -222,4 +222,4 @@ func _light_day(solar: float, harbor: float) -> void:
 			_sky.set_shader_parameter("sun_direction", _sun.global_basis.z)
 		_sky_phase = Vector2(day, horizon)
 	if is_instance_valid(_weather):
-		_weather.refresh_daylight()
+		_weather.refresh_daylight(day)

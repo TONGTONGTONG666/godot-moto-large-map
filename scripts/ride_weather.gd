@@ -3,6 +3,7 @@ extends Node3D
 const Precipitation = preload("res://assets/weather/precipitation.gdshader")
 const Surfaces = preload("res://scripts/ride_weather_surfaces.gd")
 const DaylightSky = preload("res://assets/coast/daylight_sky.gdshader")
+const OceanShader = preload("res://assets/coast/ocean.gdshader")
 const ValleyMist = preload("res://assets/weather/valley_mist.gdshader")
 
 enum Mode { SUNNY, RAIN, SNOW, LIGHT_RAIN, HEAVY_RAIN = 1 }
@@ -27,6 +28,9 @@ var surface_state: Vector2:
 var rainfall: float:
 	get: return _storm.x
 var morning_mist := 0.0
+var aurora_override := -1.0
+var aurora_floor := 0.0
+var rainbow_override := -1.0
 
 var _world_surfaces: Surfaces
 var _camera: Camera3D
@@ -50,6 +54,13 @@ var _last_surface := Vector2.ZERO
 var _last_storm := Vector2.ZERO
 var _lit_by_weather := false
 var _sky_cover := 0.0
+var _sky_material: ShaderMaterial
+var _ocean_material: ShaderMaterial
+var _daylight := 1.0
+var _sky_strength := Vector2(-1.0, -1.0)
+var _aurora_seconds := 0.0
+var _aurora_update := 0.0
+var _glitter_sun := Vector4.INF
 var _rain_last_eye := Vector3.INF
 var _rain_eye_motion := Vector3.ZERO
 var _mist_banks: Node3D
@@ -75,12 +86,18 @@ func setup(world: Node3D, camera: Camera3D, environment: Environment = null,
 	_lighting_base.clear()
 	_last_lighting.clear()
 	_sky_cover = 0.0
+	_sky_material = null
+	_ocean_material = null
+	_glitter_sun = Vector4.INF
 	_last_storm = Vector2.ZERO
 	for child in world.get_children():
 		if _environment == null and child is WorldEnvironment:
 			_environment = child.environment
 		if _sun == null and child is DirectionalLight3D:
 			_sun = child
+		if child is MeshInstance3D and child.material_override is ShaderMaterial:
+			if child.material_override.shader == OceanShader:
+				_ocean_material = child.material_override
 	_world_surfaces = Surfaces.new()
 	_world_surfaces.bind(world)
 	if world.has_method("weather_surface_materials"):
@@ -146,12 +163,22 @@ func _process(delta: float) -> void:
 	_atmosphere_clock += delta
 	if _atmosphere_clock >= ATMOSPHERE_INTERVAL:
 		_atmosphere_clock = 0.0
-		if _surface_state != _last_surface or _storm != _last_storm:
+		var changed := _surface_state != _last_surface or _storm != _last_storm
+		if changed:
 			_world_surfaces.apply(_surface_state, _storm.x)
 			_last_surface = _surface_state
 		if _storm != _last_storm:
 			_apply_atmosphere(_storm)
+		_update_sky_effects()
+		if changed:
+			_update_ocean()
 		_update_valley_mist()
+	if _sky_material != null and _sky_strength.x > 0.0:
+		_aurora_seconds = fmod(_aurora_seconds + delta * 0.09, TAU)
+		_aurora_update += delta
+		if _aurora_update >= 0.25:
+			_aurora_update = 0.0
+			_sky_material.set_shader_parameter(&"aurora_phase", _aurora_seconds)
 	_update_precipitation(delta)
 
 func _add_valley_mist(world: Node3D) -> void:
@@ -298,7 +325,50 @@ func _show_particles(particles: MultiMeshInstance3D, anchor: Vector3, intensity:
 		particles.material_override.set_shader_parameter("intensity", intensity)
 		particles.material_override.set_shader_parameter("weather_time", _weather_time)
 
-func refresh_daylight() -> void:
+func _update_sky_effects() -> void:
+	if _sky_material == null:
+		return
+	var darkness := 1.0 - smoothstep(0.0, 0.32, _daylight)
+	var aurora := aurora_override if aurora_override >= 0.0 else maxf(darkness * lerpf(0.78, 0.28, maxf(_storm.x, _storm.y)), aurora_floor)
+	var rainbow := rainbow_override
+	if rainbow < 0.0:
+		rainbow = 0.0
+		if mode == Mode.SUNNY:
+			rainbow = 0.80 * smoothstep(0.35, 0.53, _daylight) * smoothstep(0.25, 0.275, _surface_state.x) \
+				* (1.0 - smoothstep(0.012, 0.085, _storm.x)) * (1.0 - _storm.y)
+	var strength := Vector2(snappedf(clampf(aurora, 0.0, 1.5), 0.005), snappedf(clampf(rainbow, 0.0, 1.0), 0.005))
+	if strength.x != _sky_strength.x:
+		_sky_material.set_shader_parameter(&"aurora_strength", strength.x)
+	if strength.y != _sky_strength.y:
+		_sky_material.set_shader_parameter(&"rainbow_strength", strength.y)
+		if strength.y > 0.0 and _sky_strength.y <= 0.0 and is_instance_valid(_sun):
+			_sky_material.set_shader_parameter(&"sun_direction", _sun.global_basis.z)
+	_sky_strength = strength
+
+func _update_ocean() -> void:
+	if _ocean_material == null or not is_instance_valid(_sun):
+		return
+	var direction := _sun.global_basis.z
+	var strength := smoothstep(0.19, 0.54, _daylight) * (1.0 - smoothstep(0.53, 0.81, direction.y)) \
+		* (1.0 - smoothstep(0.0, 0.42, maxf(_storm.x, _storm.y)))
+	var glitter := Vector4(direction.x, direction.y, direction.z, strength) if strength > 0.0 else Vector4.ZERO
+	if glitter != _glitter_sun:
+		_ocean_material.set_shader_parameter(&"glitter_sun", glitter)
+		_glitter_sun = glitter
+
+func refresh_daylight(day: float = 1.0) -> void:
+	if _sky_material == null and _environment != null and _environment.sky != null:
+		var material := _environment.sky.sky_material as ShaderMaterial
+		if material != null and material.shader == DaylightSky:
+			_sky_material = material
+			_sky_strength = Vector2(-1.0, -1.0)
+	if _ocean_material != null and (_glitter_sun == Vector4.INF or day != _daylight):
+		_ocean_material.set_shader_parameter(&"night_reflection", 1.0 - day)
+	_daylight = day
+	_update_sky_effects()
+	if _sky_material != null and _sky_strength.y > 0.0 and is_instance_valid(_sun):
+		_sky_material.set_shader_parameter(&"sun_direction", _sun.global_basis.z)
+	_update_ocean()
 	for property: StringName in [&"light_energy", &"light_color", &"ambient_light_energy",
 			&"fog_light_color", &"fog_density", &"adjustment_saturation", &"adjustment_contrast"]:
 		_last_lighting.erase(property)

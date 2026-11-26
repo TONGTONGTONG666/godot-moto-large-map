@@ -3,7 +3,7 @@ render_mode diffuse_burley, specular_schlick_ggx;
 
 #include "res://assets/weather/ground_finish.gdshaderinc"
 
-uniform float weather_rainfall = 0.0;
+uniform float weather_rainfall : hint_range(0.0, 1.0) = 0.0;
 #include "res://assets/coast/harbor_ground.gdshaderinc"
 
 uniform int surface_kind; // 0 asphalt, 1 graded shoulder, 2 paint, 3 concrete walk, 4 pull-off
@@ -24,6 +24,23 @@ varying vec3 normal_world;
 void vertex() {
 	position_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	normal_world = normalize(MODEL_NORMAL_MATRIX * NORMAL);
+}
+
+vec2 puddle_rings(vec2 position_xz, float seconds) {
+	vec2 grid = position_xz * 2.3;
+	vec2 slope = vec2(0.0);
+	for (int corner = 0; corner < 4; corner++) {
+		vec2 offset = vec2(float(corner % 2), float(corner / 2));
+		float seed = ride_weather_hash(floor(grid) + offset);
+		vec2 jitter = (fract(seed * vec2(13.7, 31.1)) - 0.5) * 0.44;
+		vec2 radial = fract(grid) - offset - jitter;
+		float radius = length(radial);
+		float age = fract(seconds * (1.15 + 0.46 * seed) + seed);
+		float trail = age * 0.72 - radius;
+		float packet = smoothstep(-0.025, 0.025, trail) * (1.0 - smoothstep(0.035, 0.28, trail));
+		slope += radial * (sin(trail * 71.0) * packet * (1.0 - age) / max(radius, 0.012));
+	}
+	return slope;
 }
 
 void fragment() {
@@ -118,8 +135,9 @@ void fragment() {
 	vec3 weather = ride_ground_weather(at, normal.y, footprint, mottling, grain, permeability,
 		drain, track, color, roughness);
 	relief = relief * ride_weather_relief(weather) + vec2(grain - 0.5, mottling - 0.5) * weather.y * 0.034;
-	if (weather_rainfall > 0.001 && weather.y > 0.012 && footprint < 0.048 && surface_kind == 0) {
-		relief += ride_rain_ripple(at, footprint, TIME) * (weather.y * weather_rainfall * 0.087);
+	if (weather_rainfall > 0.05 && weather.y > 0.15 && footprint < 0.048) {
+		relief += puddle_rings(at, TIME)
+			* ((1.0 - smoothstep(0.012, 0.048, footprint)) * weather.y * weather_rainfall * 0.087);
 	}
 	NORMAL = normalize(mat3(VIEW_MATRIX) * ride_ground_normal(normal, relief * relief_fade));
 	ALBEDO = color;

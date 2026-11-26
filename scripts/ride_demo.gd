@@ -208,6 +208,9 @@ func _ready() -> void:
 		tire_tracks = TireTracks.new()
 		add_child(tire_tracks)
 	weather_clock.setup(world, weather, bike, Mirrors.BIKE_LAYER)
+	var environment: Environment = weather_clock._environment
+	if environment != null and environment.sky != null:
+		cinema_grade.bind_sky(environment.sky.sky_material as ShaderMaterial)
 	cinema_grade.setup(self)
 	weather_clock.running = not testing
 	for arg: String in args:
@@ -299,6 +302,7 @@ func _load_calibration() -> void:
 	var style := cinema_grade.resolve(saved.get("cinema_style", "imax"))
 	cinema_grade.select(maxi(0, style))
 	weather_clock.set_cinema_bias(CinemaGrade.LIGHTING[cinema_grade.index])
+	weather.aurora_floor = 1.25 if cinema_grade.index == CinemaGrade.AURORA else 0.0
 	model.steer_deadzone = clampf(float(saved.get("steer_deadzone", 0.08)), 0.0, 0.3)
 	model.rear_deadzone = clampf(float(saved.get("rear_deadzone", 0.15)), 0.0, 0.35)
 	if saved.get("centers", []).size() == 6:
@@ -697,8 +701,10 @@ func _physics_process(delta: float) -> void:
 func _process(delta: float) -> void:
 	if _can_ride():
 		weather_clock.step(delta)
+	cinema_grade.step_sky(delta)
 	if DisplayServer.get_name() != "headless" and not _overlay_active and cinema_grade.index != CinemaGrade.CLEAN:
-		cinema_grade.step(camera, weather_clock.night_level, weather_clock.cloud_cover(), weather_clock.sun_direction())
+		cinema_grade.step(camera, weather_clock.night_level, weather_clock.cloud_cover(), weather_clock.sun_direction(),
+			third_person, weather.rainfall, model.speed_kph, motion.lean, delta)
 	var brake_target := float(_brake_lamp_pressed)
 	_brake_lamp = move_toward(_brake_lamp, brake_target, delta * (27.0 if _brake_lamp_pressed else 11.0))
 	_update_bike_lamps(delta)
@@ -1067,6 +1073,8 @@ func set_cinema_style(id_or_index: Variant) -> bool:
 	if style != cinema_grade.index:
 		cinema_grade.select(style, _overlay_active)
 		weather_clock.set_cinema_bias(CinemaGrade.LIGHTING[style])
+		weather.aurora_floor = 1.25 if style == CinemaGrade.AURORA else 0.0
+		weather.refresh_daylight()
 		var error := Preferences.update({"cinema_style": CinemaGrade.IDS[style]}, preferences_path)
 		if error != OK:
 			push_warning("电影风格偏好写入失败 · %s" % error_string(error))
@@ -1372,6 +1380,7 @@ func _stop_rumble() -> void:
 		Input.stop_joy_vibration(device_id)
 
 func _exit_tree() -> void:
+	cinema_grade.bind_sky(null)
 	_stop_rumble()
 
 func next_bike() -> void:

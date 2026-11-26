@@ -31,9 +31,9 @@ func _run() -> void:
 	key.pressed = true
 	for direction: int in [1,-1]:
 		key.shift_pressed = direction < 0
-		for count in 7:
+		for count in 8:
 			demo._input(key)
-			var expected := posmod((count + 1) * direction, 7)
+			var expected := posmod((count + 1) * direction, 8)
 			check(demo.cinema_grade.index == expected and demo.notice_text.ends_with(Grade.NAMES[expected]),
 				"F7 循环与提示 %d / %d" % [direction, expected])
 	var buttons: HBoxContainer = demo.hud.buttons
@@ -47,13 +47,14 @@ func _run() -> void:
 		previous_right = rect.end.x
 		has_style = has_style or button.text == "F7 风格"
 	check(has_style, "快捷栏显示 F7 风格")
-	check(demo.set_cinema_style("tokyo") and not demo.set_cinema_style(7), "按 ID 选择与非法索引保护")
+	check(Grade.IDS.size() == 8 and Grade.IDS[5] == "aurora" and Grade.IDS[6] == "tokyo", "极光紧邻东京湾")
+	check(demo.set_cinema_style("tokyo") and not demo.set_cinema_style(8), "按 ID 选择与非法索引保护")
 	var saved := Preferences.read(path)
 	check(saved.get("cinema_style") == "tokyo" and is_equal_approx(saved.get("steer_deadzone", 0.), .21), "保留校准和风格")
 	check(Preferences.update({"steer_deadzone": .17}, path) == OK, "模拟手柄重新校准")
 	demo.cinema_grade.select(0)
 	demo._load_calibration()
-	check(demo.cinema_grade.index == 5 and is_equal_approx(demo.model.steer_deadzone, .17), "从磁盘恢复风格和校准")
+	check(demo.cinema_grade.index == 6 and is_equal_approx(demo.model.steer_deadzone, .17), "从磁盘恢复风格和校准")
 	var clock = demo.weather_clock
 	clock.set_hour(12)
 	clock.set_mode("sunny", 0)
@@ -67,7 +68,7 @@ func _run() -> void:
 	check(dusk > .16 and dusk < 1.0, "黄昏连续混色")
 	clock.set_hour(0)
 	check(is_equal_approx(Grade.lut_mix(clock.night_level, clock.cloud_cover()), 1.0), "雨夜夜间 LUT")
-	demo.set_cinema_style(6)
+	demo.set_cinema_style(Grade.CLEAN)
 	var environment: Environment = clock._environment
 	var pure_glow := environment.glow_intensity
 	var pure_fog := environment.fog_light_color
@@ -90,8 +91,75 @@ func _run() -> void:
 	for uniform in Optics.get_shader_uniform_list():
 		uniforms.append(uniform.name)
 	check(uniforms.has("day_lut") and uniforms.has("anamorphic_strength"), "读取着色器参数")
+	for required in ["visor_rain", "visor_travel", "visor_wind", "speed_blur", "flare_strength"]:
+		check(uniforms.has(required), "镜头参数 %s" % required)
+	_check_optics(demo.camera, front)
+	_check_sky()
 	demo.queue_free()
 	await process_frame
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 	print("CINEMA_GRADE ", JSON.stringify({"checks":checks,"failures":failures,"toolbar":str(bounds)}))
 	quit(0 if failures.is_empty() else 1)
+
+func _check_optics(camera: Camera3D, front: Vector3) -> void:
+	var grade := Grade.new()
+	grade._layer = CanvasLayer.new()
+	var material := ShaderMaterial.new()
+	material.shader = Optics
+	grade._finish = material
+	grade._luts.resize(2 * Grade.CLEAN)
+	for style: int in [0, 2]:
+		grade.select(style)
+		grade.step(camera, 0, 0, front, false, 0, 55, 0, 1)
+		check(material.get_shader_parameter("flare_strength") > .001, "晴昼迎光激活鬼影")
+		grade.step(camera, 0, 0, -front, false, 0, 55, 0, 1)
+		check(material.get_shader_parameter("flare_strength") == 0.0, "背光关闭鬼影")
+		grade.step(camera, 0, 0, (front + camera.global_basis.x * 4.0).normalized(), false, 0, 55, 0, 1)
+		check(material.get_shader_parameter("flare_strength") == 0.0, "太阳在画外关闭鬼影")
+		grade.step(camera, 1, 0, front, false, 0, 210, 0, 1)
+		check(grade._last_flare == 0.0 and grade._blur > .5, "晴夜关闭鬼影，高速开启模糊")
+		grade.step(camera, 0, .4, front, false, .4, 75, .4, .02)
+		var initial := grade._rain
+		check(initial > .001 and grade._blur > .001 and grade._last_flare == 0.0, "小雨关闭鬼影，75 公里开启边缘模糊")
+		grade.step(camera, 0, .4, front, false, .4, 55, .4, .1)
+		check(grade._rain > initial and material.get_shader_parameter("speed_blur") == 0.0, "雨滴渐入，测速段关闭模糊")
+		check(grade._travel.x > 0.0 and grade._travel.y > 0.0 and grade._travel.z > 0.0, "雨滴随倾角、重力及风压移动")
+		grade.step(camera, 0, .4, front, true, .4, 65, 0, .02)
+		check(material.get_shader_parameter("visor_rain") == 0.0 and grade._blur == 0.0, "第三人称雨滴与低速模糊归零")
+		grade.step(camera, 0, .08, front, false, .08, 55, 0, 1)
+		check(grade._rain == 0.0, "降雨阈值关闭面镜")
+		grade.step(camera, 0, .4, front, false, .4, 210, 0, 1)
+		grade.set_overlay(true)
+		check(not grade._layer.visible and grade._rain == 0.0 and grade._blur == 0.0, "车库和地图隐藏整层并清零")
+		grade.set_overlay(false)
+		grade.step(camera, 0, 0, front, false, 0, 210, 0, 1)
+		check(grade._rain == 0.0 and grade._last_flare > .001, "返回晴昼恢复鬼影")
+		grade.select(Grade.CLEAN)
+		check(not grade._layer.visible and grade._last_flare == 0.0 and grade._blur == 0.0, "纯净 AgX 关闭整层镜头")
+	grade._layer.free()
+
+func _check_sky() -> void:
+	var grade := Grade.new()
+	for parameter: String in ["aurora_boost", "aurora_strength"]:
+		var shader := Shader.new()
+		shader.code = "shader_type sky;\nuniform float %s : hint_range(0, 2) = 0.3;\nvoid sky(){ COLOR = vec3(%s); }" % [parameter, parameter]
+		var sky := ShaderMaterial.new()
+		sky.shader = shader
+		var baseline := .3
+		if parameter == "aurora_boost":
+			baseline = .37
+			sky.set_shader_parameter(parameter, baseline)
+		var original: Variant = sky.get_shader_parameter(parameter)
+		grade.bind_sky(sky)
+		grade.select(Grade.AURORA)
+		grade.step_sky(.1)
+		var partial: Variant = sky.get_shader_parameter(parameter)
+		check(partial is float and partial > 0.0 and partial < 2.0, "天空极光渐入")
+		grade.step_sky(1)
+		check(is_equal_approx(sky.get_shader_parameter(parameter), 2.0), "天空极光达到范围上限")
+		grade.select(Grade.CLEAN)
+		grade.step_sky(.1)
+		check(sky.get_shader_parameter(parameter) < 2.0 and sky.get_shader_parameter(parameter) > baseline, "纯净 AgX 平滑恢复天空")
+		grade.step_sky(1)
+		check(sky.get_shader_parameter(parameter) == original, "还原材质初值或继承的着色器默认值")
+	grade.bind_sky(null)

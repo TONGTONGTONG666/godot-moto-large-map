@@ -19,7 +19,7 @@ uniform float base_roughness = 0.89;
 uniform float normal_strength = 0.42;
 uniform float base_specular = 0.40;
 uniform vec4 roughness_channel = vec4(1.0, 0.0, 0.0, 0.0);
-uniform float weather_rainfall = 0.0;
+uniform float weather_rainfall : hint_range(0.0, 1.0) = 0.0;
 
 // x selects planar (0), legacy atlas (1), metres/4 in UV (2), or road UV2 (3).
 // y is the width in UV for mode 2 and the road half width in metres for mode 3.
@@ -59,6 +59,23 @@ float ride_road_snow(vec2 at, float slope, float edge, float packed, float soft_
 	color = mix(color, mix(powder, packed_snow, compacted * (1.0 - verge)), cover);
 	roughness = mix(roughness, mix(0.90, 0.74, compacted), cover);
 	return cover;
+}
+
+vec2 puddle_rings(vec2 position_xz, float seconds) {
+	vec2 grid = position_xz * 2.3;
+	vec2 slope = vec2(0.0);
+	for (int corner = 0; corner < 4; corner++) {
+		vec2 offset = vec2(float(corner % 2), float(corner / 2));
+		float seed = ride_weather_hash(floor(grid) + offset);
+		vec2 jitter = (fract(seed * vec2(13.7, 31.1)) - 0.5) * 0.44;
+		vec2 radial = fract(grid) - offset - jitter;
+		float radius = length(radial);
+		float age = fract(seconds * (1.15 + 0.46 * seed) + seed);
+		float trail = age * 0.72 - radius;
+		float packet = smoothstep(-0.025, 0.025, trail) * (1.0 - smoothstep(0.035, 0.28, trail));
+		slope += radial * (sin(trail * 71.0) * packet * (1.0 - age) / max(radius, 0.012));
+	}
+	return slope;
 }
 
 void fragment() {
@@ -210,8 +227,9 @@ void fragment() {
 	vec3 weather = vec3(wetness, snow_cover);
 	relief *= ride_weather_relief(weather);
 	relief += vec2(grit - 0.5, mottling - 0.5) * weather.y * 0.034;
-	if (weather_rainfall > 0.001 && weather.y > 0.012 && footprint < 0.048 && surface_kind <= 2) {
-		relief += ride_rain_ripple(at, footprint, TIME) * (weather.y * weather_rainfall * 0.087);
+	if (weather_rainfall > 0.05 && weather.y > 0.15 && footprint < 0.048) {
+		relief += puddle_rings(at, TIME)
+			* ((1.0 - smoothstep(0.012, 0.048, footprint)) * weather.y * weather_rainfall * 0.087);
 	}
 	NORMAL = normalize(mat3(VIEW_MATRIX) * ride_ground_normal(normal, relief * relief_fade));
 	ALBEDO = color;

@@ -2,6 +2,9 @@ shader_type spatial;
 render_mode world_vertex_coords,depth_draw_always;
 uniform sampler2D depth_texture : hint_depth_texture, repeat_disable, filter_nearest;
 uniform sampler2D ripple_normal : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
+uniform vec4 glitter_sun = vec4(0.0);
+uniform float glitter_strength : hint_range(0.0, 2.0) = 1.0;
+uniform float night_reflection : hint_range(0.0, 1.0) = 0.0;
 varying vec3 world_pos;
 void vertex(){world_pos=VERTEX;}
 void fragment(){
@@ -26,8 +29,31 @@ void fragment(){
 	vec3 n2=texture(ripple_normal,p.yx*.11+vec2(-TIME*.008,TIME*.005)).rgb;
 	float attenuation=clamp(120./max(-VERTEX.z,1.),.12,1.);
 	vec2 swell_normal = vec2(swell*.11 + crossing*.06, crossing*.07 - swell*.085) * cape;
-	NORMAL_MAP=vec3(vec2(.5)+(((n1.xy-.5)+(n2.xy-.5))*.58+swell_normal)*attenuation,1.);
-	ROUGHNESS=.23+foam*.5;
+	vec2 slope = (((n1.xy-.5)+(n2.xy-.5))*.58+swell_normal)*attenuation;
+	if (glitter_sun.w > 0.0 && glitter_strength > 0.0) {
+		vec3 eye = mat3(INV_VIEW_MATRIX) * VIEW;
+		vec3 halfway = normalize(eye + glitter_sun.xyz);
+		vec2 wave_phase = vec2(dot(p, vec2(8.3, 5.1)), dot(p, vec2(-6.7, 13.1)));
+		vec2 bandwidth = fwidth(wave_phase);
+		if (halfway.y > 0.84) {
+			// 按像素覆盖范围滤掉无法分辨的细浪，远处的金光自然连成一线。
+			vec2 waves = sin(wave_phase + TIME * vec2(2.3, -3.1) + vec2(swell, crossing))
+				* (1.0 - smoothstep(vec2(0.7), vec2(3.1), bandwidth));
+			slope += vec2(waves.x + 0.5 * waves.y, waves.y - 0.4 * waves.x) * 0.036;
+			vec2 mapped = slope * 2.0;
+			vec3 water_normal = normalize(TANGENT * mapped.x + BINORMAL * mapped.y
+				+ NORMAL * sqrt(max(0.001, 1.0 - dot(mapped, mapped))));
+			float cosine = clamp(dot(water_normal, mat3(VIEW_MATRIX) * halfway), 0.0, 1.0);
+			float alpha2 = 0.0042;
+			float denom = 1.0 - cosine * cosine * (1.0 - alpha2);
+			float ggx = alpha2 / (PI * denom * denom);
+			float fresnel = 0.021 + 0.979 * pow(1.0 - clamp(dot(halfway, eye), 0.0, 1.0), 5.0);
+			vec3 gold = mix(vec3(1.0, 0.45, 0.13), vec3(1.0, 0.85, 0.56), smoothstep(0.08, 0.52, glitter_sun.y));
+			EMISSION = gold * min(3.5, ggx * fresnel) * glitter_sun.w * glitter_strength * (1.0 - foam);
+		}
+	}
+	NORMAL_MAP=vec3(vec2(.5)+slope,1.);
+	ROUGHNESS=mix(.23,.135,night_reflection)+foam*.5;
 	METALLIC=.05;
 	SPECULAR=.6;
 	ALPHA=1.0;

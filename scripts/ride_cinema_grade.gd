@@ -1,10 +1,11 @@
 extends RefCounted
 
 const SIZE := 17
-const CLEAN := 6
-const IDS := ["imax", "gt", "horizon", "storm", "chrome", "tokyo", "agx"]
+const AURORA := 5
+const CLEAN := 7
+const IDS := ["imax", "gt", "horizon", "storm", "chrome", "aurora", "tokyo", "agx"]
 const NAMES := ["IMAX 史诗海岸", "GT 海岸德味大片", "地平线黄金落日", "北欧暗黑风暴",
-	"富士 Classic Chrome", "东京湾宽银幕霓虹", "原版纯净 AgX"]
+	"富士 Classic Chrome", "极光星海之夜", "东京湾宽银幕霓虹", "原版纯净 AgX"]
 
 # 顺序为日间阴影、夜间阴影、高光偏色，以及对比、饱和、植被校色。
 const PALETTES := [
@@ -13,14 +14,19 @@ const PALETTES := [
 	[Vector3(-.071,.002,.103), Vector3(.039,-.018,.109), Vector3(.169,.060,-.133), Vector3(.21,1.13,.70)],
 	[Vector3(-.054,.003,.074), Vector3(-.047,.020,.085), Vector3(-.024,.008,.055), Vector3(.34,.71,.75)],
 	[Vector3(-.038,.042,.031), Vector3(-.022,.039,.043), Vector3(.062,.035,-.031), Vector3(.10,.91,.36)],
+	[Vector3(-.035,.036,.050), Vector3(-.034,.053,.070), Vector3(.031,-.009,.080), Vector3(.08,1.06,0)],
 	[Vector3(-.066,.054,.061), Vector3(-.084,.069,.081), Vector3(.134,.044,-.090), Vector3(.23,1.09,.64)],
 ]
 # 分别为日光束、夜间横向炫光和胶片溢光的峰值。
 const OPTICS := [Vector3(.19,0,.19), Vector3(0,0,.05), Vector3(0,0,.15),
-	Vector3(0,0,.04), Vector3(0,0,.075), Vector3(0,.32,.10), Vector3.ZERO]
+	Vector3(0,0,.04), Vector3(0,0,.075), Vector3(0,0,.085), Vector3(0,.32,.10), Vector3.ZERO]
+# 面镜折射、日间鬼影与高速径向模糊的风格峰值。
+const RIDE_OPTICS := [Vector3(.90,.050,.83), Vector3(.70,0,.60), Vector3(.84,.074,1.0),
+	Vector3(.94,0,.55), Vector3(.66,0,.48), Vector3(.78,0,.60), Vector3(.80,0,.74), Vector3.ZERO]
 # 依次叠加到天气时钟的亮度、已有辉光强度及雾光冷暖。
 const LIGHTING := [Vector3(.008,.012,.018), Vector3(-.008,0,.004), Vector3(.014,.029,.044),
-	Vector3(-.012,-.008,-.025), Vector3(.009,.005,.008), Vector3(.004,.021,.012), Vector3.ZERO]
+	Vector3(-.012,-.008,-.025), Vector3(.009,.005,.008), Vector3(.008,.006,-.016),
+	Vector3(.004,.021,.012), Vector3.ZERO]
 
 var index := 0
 var _layer: CanvasLayer
@@ -28,6 +34,48 @@ var _finish: ShaderMaterial
 var _luts: Array[ImageTexture3D] = []
 var _last_mix := Vector2(-1,-1)
 var _last_ray := -1.0
+var _last_flare := 0.0
+var _rain := 0.0
+var _blur := 0.0
+var _travel := Vector3.ZERO
+var _sky: ShaderMaterial
+var _sky_parameter: StringName
+var _sky_default := 0.0
+var _sky_inherited := false
+var _sky_peak := 1.0
+var _sky_mix := 0.0
+
+func bind_sky(material: ShaderMaterial) -> void:
+	if _sky != null and _sky_mix > 0.0:
+		_sky.set_shader_parameter(_sky_parameter, null if _sky_inherited else _sky_default)
+	_sky = null
+	_sky_mix = 0.0
+	if material == null or material.shader == null:
+		return
+	var parameters := material.shader.get_shader_uniform_list()
+	for candidate: StringName in [&"aurora_boost", &"aurora_strength"]:
+		for parameter in parameters:
+			if parameter.name != candidate or parameter.type != TYPE_FLOAT:
+				continue
+			var initial: Variant = material.get_shader_parameter(candidate)
+			_sky_inherited = initial == null
+			if _sky_inherited:
+				initial = RenderingServer.shader_get_parameter_default(material.shader.get_rid(), candidate)
+			_sky = material
+			_sky_parameter = candidate
+			_sky_default = initial if initial is float else 0.0
+			_sky_peak = maxf(1.0, _sky_default)
+			if parameter.hint == PROPERTY_HINT_RANGE:
+				_sky_peak = maxf(_sky_default, String(parameter.hint_string).get_slice(",", 1).to_float())
+			return
+
+func step_sky(delta: float) -> void:
+	var target := 1.0 if index == AURORA else 0.0
+	if _sky == null or _sky_mix == target:
+		return
+	_sky_mix = move_toward(_sky_mix, target, delta * 1.8)
+	var value := lerpf(_sky_default, _sky_peak, smoothstep(0, 1, _sky_mix))
+	_sky.set_shader_parameter(_sky_parameter, null if _sky_inherited and _sky_mix == 0.0 else value)
 
 func resolve(value: Variant) -> int:
 	if value is int:
@@ -66,6 +114,7 @@ func select(style: int, overlay_open := false) -> void:
 	_finish.set_shader_parameter("day_lut", _luts[2 * index])
 	_finish.set_shader_parameter("night_lut", _luts[2 * index + 1])
 	_finish.set_shader_parameter("halation_strength", OPTICS[index].z)
+	_finish.set_shader_parameter("halation_tint", Vector3(.59,.79,1.0) if index == AURORA else Vector3(1.0,.29,.095))
 	_finish.set_shader_parameter("god_ray_strength", 0.0)
 	_last_ray = 0.0
 	_last_mix = Vector2(-1,-1)
@@ -73,6 +122,13 @@ func select(style: int, overlay_open := false) -> void:
 func set_overlay(open: bool) -> void:
 	if _layer != null:
 		_layer.visible = not open and index != CLEAN
+		if not _layer.visible:
+			_rain = 0.0
+			_blur = 0.0
+			_last_flare = 0.0
+			_finish.set_shader_parameter("visor_rain", 0.0)
+			_finish.set_shader_parameter("speed_blur", 0.0)
+			_finish.set_shader_parameter("flare_strength", 0.0)
 
 static func lut_mix(night: float, cloud: float) -> float:
 	return night + (1.0 - night) * cloud * .16
@@ -87,7 +143,8 @@ static func project_sun(camera: Camera3D, sun: Vector3, strength: float) -> Vect
 	var margin := minf(minf(uv.x, 1.0 - uv.x), minf(uv.y, 1.0 - uv.y))
 	return Vector3(uv.x, uv.y, strength * smoothstep(0.0, .10, margin))
 
-func step(camera: Camera3D, night: float, cloud: float, sun: Vector3) -> void:
+func step(camera: Camera3D, night: float, cloud: float, sun: Vector3, third_person: bool,
+		rainfall: float, speed_kph: float, lean: float, delta: float) -> void:
 	if _layer == null or not _layer.visible:
 		return
 	var blend := Vector2(lut_mix(night, cloud), night)
@@ -96,14 +153,37 @@ func step(camera: Camera3D, night: float, cloud: float, sun: Vector3) -> void:
 		_finish.set_shader_parameter("night_level", night)
 		_finish.set_shader_parameter("anamorphic_strength", OPTICS[index].y * night)
 		_last_mix = blend
-	if OPTICS[index].x <= 0.0:
-		return
-	var shaft := project_sun(camera, sun, OPTICS[index].x * (1.0 - night) * (1.0 - cloud))
-	if shaft.z > .001:
+	var peaks: Vector3 = RIDE_OPTICS[index]
+	var rain_target := peaks.x * smoothstep(.08, .70, rainfall) if not third_person else 0.0
+	var rain := move_toward(_rain, rain_target, delta * 1.8) if rain_target > 0.0 else 0.0
+	if rain != _rain:
+		_finish.set_shader_parameter("visor_rain", rain)
+		_rain = rain
+	if rain > .001:
+		var wind := smoothstep(0, 180, speed_kph)
+		_travel = (_travel + Vector3(sin(lean) * .83, .34 + .18 * wind, 1.9 * wind) * delta).posmod(128.0)
+		_finish.set_shader_parameter("visor_travel", _travel)
+		_finish.set_shader_parameter("visor_wind", wind)
+	var blur := peaks.z * smoothstep(65, 210, speed_kph)
+	if blur != _blur:
+		_finish.set_shader_parameter("speed_blur", blur)
+		_blur = blur
+	var daylight := (1.0 - night) * (1.0 - cloud)
+	var ray: float = daylight * OPTICS[index].x
+	var flare := peaks.y * daylight if rainfall <= 0.0 and night == 0.0 else 0.0
+	var shaft := Vector3.ZERO
+	if maxf(ray, flare) > .001:
+		shaft = project_sun(camera, sun, 1.0)
+	ray *= shaft.z
+	flare *= shaft.z
+	if maxf(ray, flare) > .001:
 		_finish.set_shader_parameter("sun_uv", Vector2(shaft.x, shaft.y))
-	if shaft.z != _last_ray:
-		_finish.set_shader_parameter("god_ray_strength", shaft.z)
-		_last_ray = shaft.z
+	if ray != _last_ray:
+		_finish.set_shader_parameter("god_ray_strength", ray)
+		_last_ray = ray
+	if flare != _last_flare:
+		_finish.set_shader_parameter("flare_strength", flare)
+		_last_flare = flare
 
 func _make_lut(style: int, night: bool) -> ImageTexture3D:
 	var palette: Array = PALETTES[style]
@@ -121,6 +201,10 @@ func _make_lut(style: int, night: bool) -> ImageTexture3D:
 				var foliage := maxf(0, minf(rgb.y - rgb.z, rgb.y - rgb.x + .08)) * curve.z
 				var sat := curve.y + (.44 * warm if style == 3 else 0.0)
 				var result := Vector3.ONE * luma + (rgb - Vector3.ONE * luma) * sat
+				if style == AURORA:
+					var emerald := maxf(0.0, rgb.y - maxf(rgb.x, rgb.z))
+					var ice := maxf(0.0, rgb.z - maxf(rgb.x, rgb.y))
+					result += Vector3(-.06,.05,.18) * emerald + Vector3(.12,.04,.02) * ice
 				result += Vector3(.10,-.24,-.11) * foliage
 				var contrast := (luma - .5) * luma * (1.0 - luma) * curve.x * 3.0
 				var toe := (.032 if night else .012) * (1.0 - luma) * (1.0 - luma)

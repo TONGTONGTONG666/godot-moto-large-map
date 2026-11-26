@@ -20,7 +20,7 @@ uniform float road_half_width_m : hint_range(1.0, 12.0, 0.01) = 3.65;
 uniform float repair_density : hint_range(0.0, 1.0, 0.01) = 0.54;
 uniform float pooling : hint_range(0.0, 1.0, 0.01) = 0.88;
 uniform float rain_ripples : hint_range(0.0, 1.0, 0.01) = 0.68;
-uniform float weather_rainfall = 0.0;
+uniform float weather_rainfall : hint_range(0.0, 1.0) = 0.0;
 uniform samplerCube cape_overcast : filter_linear_mipmap;
 uniform samplerCube cape_night : filter_linear_mipmap;
 uniform float evening = 0.0;
@@ -73,6 +73,23 @@ vec3 utility_repair(vec2 road, float half_width, float disruption, float footpri
 	float fill = (1.0 - smoothstep(-edge_aa, edge_aa, cut)) * active;
 	float seal = band_coverage(abs(cut - 0.010), mix(0.012, 0.022, age), edge_aa) * active;
 	return vec3(fill, seal, age);
+}
+
+vec2 puddle_rings(vec2 position_xz, float seconds) {
+	vec2 grid = position_xz * 2.3;
+	vec2 slope = vec2(0.0);
+	for (int corner = 0; corner < 4; corner++) {
+		vec2 offset = vec2(float(corner % 2), float(corner / 2));
+		float seed = ride_weather_hash(floor(grid) + offset);
+		vec2 jitter = (fract(seed * vec2(13.7, 31.1)) - 0.5) * 0.44;
+		vec2 radial = fract(grid) - offset - jitter;
+		float radius = length(radial);
+		float age = fract(seconds * (1.15 + 0.46 * seed) + seed);
+		float trail = age * 0.72 - radius;
+		float packet = smoothstep(-0.025, 0.025, trail) * (1.0 - smoothstep(0.035, 0.28, trail));
+		slope += radial * (sin(trail * 71.0) * packet * (1.0 - age) / max(radius, 0.012));
+	}
+	return slope;
 }
 
 void fragment() {
@@ -198,9 +215,9 @@ void fragment() {
 	float film = wetness.x;
 	float water = wetness.y;
 	vec2 water_slope = vec2(0.0);
-	if (weather_rainfall > 0.001 && water > 0.012 && footprint < 0.048) {
-		water_slope = ride_rain_ripple(world_xz, footprint, TIME)
-			* (water * rain_ripples * weather_rainfall * 0.095);
+	if (weather_rainfall > 0.05 && water > 0.15 && footprint < 0.048 && rain_ripples > 0.0) {
+		water_slope = puddle_rings(world_xz, TIME)
+			* ((1.0 - smoothstep(0.012, 0.048, footprint)) * water * rain_ripples * weather_rainfall * 0.095);
 	}
 
 	float cover = snow * smoothstep(0.61, 0.96, geometric_normal.y);
@@ -226,7 +243,8 @@ void fragment() {
 		if (evening > 0.0) {
 			reflected += textureLod(cape_night, direction, lod).rgb * evening;
 		}
-		RADIANCE = vec4(reflected, local_weight * smoothstep(0.015, 0.65, water) * (1.0 - cover));
+		float sky_weight = evening * smoothstep(0.10, 0.48, ray.y);
+		RADIANCE = vec4(reflected, local_weight * smoothstep(0.015, 0.65, water) * (1.0 - cover) * (1.0 - sky_weight));
 	}
 	ALBEDO = max(color, vec3(0.0));
 	ROUGHNESS = clamp(roughness, 0.03, 0.98);
