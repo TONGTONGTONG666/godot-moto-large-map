@@ -221,24 +221,29 @@ func _lighting() -> void:
 	settings.sky = sky
 	settings.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	settings.ambient_light_energy = .4
-	settings.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	settings.tonemap_white = 1.28
-	settings.tonemap_exposure = 1.025
+	settings.tonemap_mode = Environment.TONE_MAPPER_AGX
+	settings.tonemap_agx_white = 14.0
+	settings.tonemap_exposure = 1.08
 	settings.ssao_enabled = true
-	settings.ssao_radius = 1.0
-	settings.ssao_intensity = 1.30
+	settings.ssao_radius = .55
+	settings.ssao_intensity = 1.18
+	settings.ssao_power = 1.38
+	settings.ssao_detail = .48
+	settings.ssao_light_affect = .08
 	settings.ssr_enabled = true
 	settings.ssr_max_steps = 52
 	settings.ssr_depth_tolerance = .28
 	settings.ssr_fade_in = .07
 	settings.glow_enabled = true
 	settings.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
-	settings.glow_intensity = .12
-	settings.glow_hdr_threshold = 1.16
-	settings.glow_hdr_scale = 1.2
-	settings.set_glow_level(1, .68)
-	settings.set_glow_level(2, .25)
-	settings.set_glow_level(3, .05)
+	settings.glow_intensity = .10
+	settings.glow_hdr_threshold = 1.48
+	settings.glow_hdr_scale = .95
+	settings.set_glow_level(0, .52)
+	settings.set_glow_level(1, .32)
+	settings.set_glow_level(2, .13)
+	settings.set_glow_level(3, .03)
+	settings.set_glow_level(4, 0.0)
 	settings.fog_enabled = true
 	settings.fog_light_color = Color("#b7cbd4")
 	settings.fog_density = .00065
@@ -251,8 +256,13 @@ func _lighting() -> void:
 	sun.light_color = Color("#ffe0ae")
 	sun.light_energy = 1.5
 	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 160
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_max_distance = 220.0
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.directional_shadow_split_1 = .09
+	sun.directional_shadow_split_2 = .25
+	sun.directional_shadow_split_3 = .54
+	sun.directional_shadow_blend_splits = true
+	sun.shadow_blur = 1.08
 	_sun = sun
 	add_child(sun)
 

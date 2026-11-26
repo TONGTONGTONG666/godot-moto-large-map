@@ -23,7 +23,15 @@ func _ready() -> void:
 	settings.ambient_light_color = Color("#b7d4e2")
 	settings.ambient_light_energy = 0.35
 	settings.ambient_light_sky_contribution = 0.0
-	settings.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	settings.tonemap_mode = Environment.TONE_MAPPER_AGX
+	settings.tonemap_exposure = 1.16
+	settings.tonemap_agx_white = 12.0
+	settings.ssao_enabled = true
+	settings.ssao_radius = .45
+	settings.ssao_intensity = 1.12
+	settings.ssao_power = 1.35
+	settings.ssao_detail = .48
+	settings.ssao_light_affect = .08
 	settings.fog_enabled = true
 	settings.fog_light_color = Color("#adc7cb")
 	settings.fog_density = 0.0008
@@ -34,7 +42,13 @@ func _ready() -> void:
 	sun.light_color = Color("#ffe3b3")
 	sun.light_energy = 0.8
 	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 140.0
+	sun.directional_shadow_max_distance = 210.0
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.directional_shadow_split_1 = .09
+	sun.directional_shadow_split_2 = .25
+	sun.directional_shadow_split_3 = .54
+	sun.directional_shadow_blend_splits = true
+	sun.shadow_blur = 1.08
 	add_child(sun)
 	box(Vector3(700.0, 0.6, 700.0), Vector3(0.0, -0.35, 0.0), "grass", true)
 	box(Vector3(200.0, 0.12, 290.0), Vector3(0.0, -0.04, 0.0), "asphalt", true)

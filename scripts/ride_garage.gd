@@ -1154,7 +1154,9 @@ func _build_studio() -> void:
 	environment.ssao_intensity = 1.12
 	environment.ambient_light_sky_contribution = 0.0
 	environment.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
-	environment.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	environment.tonemap_mode = Environment.TONE_MAPPER_AGX
+	environment.tonemap_exposure = 1.10
+	environment.tonemap_agx_white = 14.0
 	var skylight := ProceduralSkyMaterial.new()
 	skylight.sky_top_color = Color("#bac4ca")
 	skylight.sky_horizon_color = Color("#565d5d")

@@ -14,6 +14,14 @@ func _initialize() -> void:
 	call_deferred("_run")
 
 func _run() -> void:
+	if "--drift-input-check" in OS.get_cmdline_user_args():
+		demo = Demo.instantiate()
+		_check_keyboard_cornering()
+		_check_stick_braking()
+		demo.free()
+		print("DRIFT_INPUT ", JSON.stringify({"metrics": metrics, "failures": failures}))
+		quit(0 if failures.is_empty() else 1)
+		return
 	capturing = "--pack-c-capture" in OS.get_cmdline_user_args() and DisplayServer.get_name() != "headless"
 	if capturing:
 		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(OUTPUT))
@@ -51,6 +59,47 @@ func _run() -> void:
 	demo.queue_free()
 	await process_frame
 	quit(0 if failures.is_empty() else 1)
+
+func _check_keyboard_cornering() -> void:
+	var surfaces := {"晴天铺装": Vector3.ZERO, "雨天铺装": Vector3(0, .85, .4), "湿路肩": Vector3(.75, .65, .4)}
+	var frames := 0
+	var slide_frames := 0
+	for key: Key in [KEY_A, KEY_D]:
+		demo.keys = {KEY_W: true, key: true}
+		var controls: Dictionary = demo._read_controls()
+		check(controls.throttle == 1.0 and controls.steer == (-1.0 if key == KEY_A else 1.0)
+			and controls.rear == 0.0 and controls.front == 0.0, "键盘满油满舵且双刹释放")
+		for label: String in surfaces:
+			var surface: Vector3 = surfaces[label]
+			demo.stunt.reset()
+			var before := slide_frames
+			for speed in range(24, 86):
+				for frame in 60:
+					demo.stunt.step(1.0/60.0, controls, speed, 2, true, false, 1.0, surface.x,
+						0.0, false, 0.0, 8.0, 1.25, Vector2(surface.y, surface.z))
+					frames += 1
+					if demo.stunt.sliding or demo.stunt.slip != 0.0:
+						slide_frames += 1
+			check(slide_frames == before, "%s %s 无后刹全程压弯" % [OS.get_keycode_string(key), label])
+	metrics.keyboard_frames = frames
+	metrics.slide_frames = slide_frames
+
+func _check_stick_braking() -> void:
+	for side: float in [-1.0, 1.0]:
+		var previous := 0.0
+		for degrees in range(91):
+			var angle := deg_to_rad(degrees)
+			var lx := side * cos(angle)
+			var ly := sin(angle)
+			var controls: Dictionary = demo.model.process_axes([lx, ly, 0, 0, 0, 1])
+			var rear: float = controls.rear
+			check(is_equal_approx(controls.steer, demo.model.signed_axis(lx, demo.model.steer_deadzone)), "转向保留原行程")
+			check(rear >= previous, "向下推杆连续加深后刹")
+			if degrees <= 20:
+				check(is_zero_approx(rear), "浅偏下 %d° 后刹为零" % degrees)
+			elif degrees >= 35:
+				check(is_equal_approx(rear, demo.model.positive_axis(ly, demo.model.rear_deadzone)), "斜下 %d° 保留后刹行程" % degrees)
+			previous = rear
 
 func ticks(count: int) -> void:
 	for tick in count:

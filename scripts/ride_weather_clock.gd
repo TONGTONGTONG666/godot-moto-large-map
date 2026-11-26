@@ -178,23 +178,28 @@ func _light_day(solar: float, harbor: float) -> void:
 		_traffic.call("set_night_level", night_level)
 	var day := smoothstep(-.25, .62, solar)
 	var horizon := smoothstep(-.21, .07, solar)*(1.0-smoothstep(.18, .63, solar))
+	var low_day := day * (1.0 - smoothstep(.48, .94, solar))
 	if is_instance_valid(_sun):
 		var since_dawn := fposmod(hour - 6.0,HOURS_PER_DAY)
 		var azimuth := -232.2 + minf(since_dawn, 12.0) * 9.7 + maxf(0.0, since_dawn - 12.0) * 20.3
 		var pitch := -3.0 - maxf(0.0, solar) * 53.0 - maxf(0.0, -solar) * 21.0
 		_sun.rotation_degrees = Vector3(pitch, azimuth, 0.0)
-		_sun.light_color = Color("#aab9cf").lerp(Color("#fff3df"), day).lerp(Color("#ffd2a0"), horizon * .80)
-		_sun.light_energy = lerpf(.18, lerpf(1.43, 1.55, harbor), day) + horizon * .12
+		var daylight_key := Color("#fff4e5").lerp(Color("#ffe3bb"), low_day)
+		_sun.light_color = Color("#a3bfce").lerp(daylight_key, day).lerp(Color("#ffc387"), horizon * .91)
+		_sun.light_energy = lerpf(.18, lerpf(1.47, 1.57, harbor), day) + horizon * .25
 	if _environment != null:
-		var daylight_fill := lerpf(.42, .384, harbor)
-		_environment.ambient_light_energy = lerpf(.51 + harbor * .07, daylight_fill, day)
+		var daylight_fill := lerpf(.44, .41, harbor)
+		_environment.ambient_light_energy = lerpf(.56 + harbor * .06, daylight_fill, day)
 		_environment.adjustment_enabled = DisplayServer.get_name() != "headless"
-		_environment.adjustment_contrast = 1.0 + day * lerpf(.058, .096, harbor)
-		_environment.adjustment_saturation = .96 + day * lerpf(.070, .095, harbor)
-		_environment.adjustment_brightness = 1.015 - day * lerpf(.017, .027, harbor)
-		var night_fog := Color("#23384f").lerp(Color("#314966"), harbor)
-		_environment.fog_light_color = night_fog.lerp(Color("#adbfcb"), day).lerp(Color("#d2afa3"), horizon * .48)
-		_environment.fog_density = lerpf(.00079, lerpf(.00046, .00056, harbor), day)
+		_environment.adjustment_contrast = lerpf(1.015, 1.045 + .015 * harbor, day)
+		_environment.adjustment_saturation = lerpf(.97, 1.035, day) + horizon * .018
+		_environment.adjustment_brightness = lerpf(1.018, 1.0, day)
+		if _environment.glow_enabled:
+			_environment.glow_hdr_threshold = lerpf(1.48, .92, night_level)
+			_environment.glow_intensity = lerpf(.10, .16, night_level)
+		var night_fog := Color("#203a48").lerp(Color("#294751"), harbor)
+		_environment.fog_light_color = night_fog.lerp(Color("#adc4d1"), day).lerp(Color("#dfb495"), horizon * .83)
+		_environment.fog_density = lerpf(.00072, lerpf(.00040, .00048, harbor), day) + horizon * .00020
 	if _sky != null:
 		if day != _sky_phase.x:
 			_sky.set_shader_parameter("daylight", day)

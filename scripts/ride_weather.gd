@@ -300,7 +300,7 @@ func _show_particles(particles: MultiMeshInstance3D, anchor: Vector3, intensity:
 
 func refresh_daylight() -> void:
 	for property: StringName in [&"light_energy", &"light_color", &"ambient_light_energy",
-			&"fog_light_color", &"fog_density"]:
+			&"fog_light_color", &"fog_density", &"adjustment_saturation", &"adjustment_contrast"]:
 		_last_lighting.erase(property)
 	if _storm != Vector2.ZERO or _lit_by_weather:
 		_apply_atmosphere(_storm)
@@ -321,7 +321,7 @@ func _apply_atmosphere(storm: Vector2) -> void:
 	var cover := clampf(storm.x + storm.y, 0.0, 1.0)
 	# Light rain arrives under a cloud bank before the road is fully wet.
 	var rain_clouds := 1.0 - pow(1.0 - storm.x, 2.7)
-	var cold := Color("#8d9ca7").lerp(Color("#b9c8d5"), storm.y)
+	var cold := Color("#829eae").lerp(Color("#b9c8d5"), storm.y)
 	if _environment != null:
 		# Updating the sky also refreshes its radiance map. Quantize the visual
 		# transition so steady weather only writes the uniform once.
@@ -337,18 +337,22 @@ func _apply_atmosphere(storm: Vector2) -> void:
 		var sky_fog: float = _base_property(_environment, &"fog_sky_affect")
 		var sky_energy: float = _base_property(_environment, &"background_energy_multiplier")
 		var ambient: float = _base_property(_environment, &"ambient_light_energy")
+		var saturation: float = _base_property(_environment, &"adjustment_saturation")
+		var contrast: float = _base_property(_environment, &"adjustment_contrast")
 		var fog_enabled: bool = _base_property(_environment, &"fog_enabled")
 		_write_property(_environment, &"fog_enabled", fog_enabled or cover > 0.0)
-		_write_property(_environment, &"fog_density", density + rain_clouds * 0.00070 + storm.y * 0.00169)
+		_write_property(_environment, &"fog_density", density + rain_clouds * .00056 + storm.y * .00169)
 		_write_property(_environment, &"fog_sky_affect", lerpf(sky_fog, 0.39, storm.x * .47 + storm.y * .82))
-		_write_property(_environment, &"fog_light_color", fog.lerp(storm_fog, cover * 0.58))
+		_write_property(_environment, &"fog_light_color", fog.lerp(storm_fog, cover * .62))
 		_write_property(_environment, &"background_energy_multiplier", sky_energy * (1.0 - 0.16 * storm.x - 0.09 * storm.y))
-		_write_property(_environment, &"ambient_light_energy", ambient * (1.0 - 0.052 * storm.x))
+		_write_property(_environment, &"ambient_light_energy", ambient * (1.0 + .12 * rain_clouds))
+		_write_property(_environment, &"adjustment_saturation", saturation * (1.0 - .05 * rain_clouds))
+		_write_property(_environment, &"adjustment_contrast", contrast + .012 * rain_clouds)
 	if is_instance_valid(_sun):
 		var energy: float = _base_property(_sun, &"light_energy")
 		var tint: Color = _base_property(_sun, &"light_color")
 		_write_property(_sun, &"light_energy", energy * (1.0 - lerpf(.83 * rain_clouds, .56, storm.y)))
-		_write_property(_sun, &"light_color", tint.lerp(cold, cover * 0.44))
+		_write_property(_sun, &"light_color", tint.lerp(cold, rain_clouds * .78 + storm.y * .22))
 	_lit_by_weather = cover > 0.0
 
 func _exit_tree() -> void:

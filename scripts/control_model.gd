@@ -122,6 +122,12 @@ func process_axes(raw: Array) -> Dictionary:
 	var ry: float = centered_axis(float(raw[3]), centers[3])
 	var lt: float = maxf(0.0, centered_axis(float(raw[4]), centers[4]))
 	var rt: float = maxf(0.0, centered_axis(float(raw[5]), centers[5]))
+	var rear := positive_axis(ly, rear_deadzone) if rear_enabled else 0.0
+	var lateral := absf(lx)
+	if rear > 0.0 and lateral > .45:
+		var down_angle := atan2(ly, lateral)
+		var diagonal := smoothstep(deg_to_rad(20.0), deg_to_rad(35.0), down_angle)
+		rear *= lerpf(1.0, diagonal, smoothstep(.45, .65, lateral))
 	var front: float = positive_axis(lt, trigger_deadzone)
 	var clutch: float = positive_axis(ry, clutch_deadzone)
 	if layout == 1:
@@ -131,7 +137,7 @@ func process_axes(raw: Array) -> Dictionary:
 		clutch = positive_axis(-ry, clutch_deadzone)
 	return {
 		"steer": signed_axis(lx, steer_deadzone),
-		"rear": positive_axis(ly, rear_deadzone) if rear_enabled else 0.0,
+		"rear": rear,
 		"clutch": clutch,
 		"front": front,
 		"throttle": positive_axis(rt, trigger_deadzone),

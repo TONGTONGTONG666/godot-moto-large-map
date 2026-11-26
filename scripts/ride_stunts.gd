@@ -67,8 +67,7 @@ func _step_slide(delta: float, controls: Dictionary, speed: float, planted: bool
 	var can_slide: bool = planted and speed >= min_slide_speed - (4.5 if sliding else 0.0) \
 		and speed <= 85.0 and grade_support > .22 and controls.front < .22
 	var brake_entry := rear >= lerpf(.40, .28, sliding_surface) and throttle >= .14
-	var power_entry := throttle > .79 and sliding_surface > .30 and absf(steer) > .53
-	var entry := rear_use >= lerpf(.86, .75, sliding_surface) and absf(steer) >= .36 and (brake_entry or power_entry)
+	var entry := brake_entry and rear_use >= lerpf(.86, .75, sliding_surface) and absf(steer) >= .36
 	if not sliding and can_slide and entry and absf(slip) < .065:
 		_slide_side = signf(steer)
 		sliding = true

@@ -23,10 +23,15 @@ func _ready() -> void:
 	settings.ambient_light_color = Color("#b7d4e2")
 	settings.ambient_light_energy = 0.65
 	settings.ambient_light_sky_contribution = 1.0
-	settings.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	settings.tonemap_mode = Environment.TONE_MAPPER_AGX
+	settings.tonemap_exposure = 1.10
+	settings.tonemap_agx_white = 14.0
 	settings.ssao_enabled = true
-	settings.ssao_radius = 1.2
-	settings.ssao_intensity = 1.4
+	settings.ssao_radius = .58
+	settings.ssao_intensity = 1.16
+	settings.ssao_power = 1.38
+	settings.ssao_detail = .48
+	settings.ssao_light_affect = .08
 	settings.fog_enabled = true
 	settings.fog_light_color = Color("#adc7cb")
 	settings.fog_density = 0.00025
@@ -38,8 +43,13 @@ func _ready() -> void:
 	sun.light_color = Color("#ffe3b3")
 	sun.light_energy = 1.1
 	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 180.0
+	sun.directional_shadow_max_distance = 220.0
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.directional_shadow_split_1 = .09
+	sun.directional_shadow_split_2 = .25
+	sun.directional_shadow_split_3 = .54
+	sun.directional_shadow_blend_splits = true
+	sun.shadow_blur = 1.08
 	add_child(sun)
 	_surface_materials()
 	_build_terrain()
