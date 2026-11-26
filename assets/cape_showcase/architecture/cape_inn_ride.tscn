@@ -1,0 +1,67 @@
+[gd_scene load_steps=8 format=3]
+
+[ext_resource type="PackedScene" path="res://assets/cape_showcase/architecture/cape_inn.glb" id="1"]
+
+[sub_resource type="BoxShape3D" id="building"]
+size = Vector3(11.72, 5.72, 6.96)
+
+[sub_resource type="BoxShape3D" id="veranda"]
+size = Vector3(11.64, 0.476, 1.7)
+
+[sub_resource type="BoxShape3D" id="low_step"]
+size = Vector3(3.02, 0.146, 0.28)
+
+[sub_resource type="BoxShape3D" id="middle_step"]
+size = Vector3(3.02, 0.272, 0.277)
+
+[sub_resource type="BoxShape3D" id="high_step"]
+size = Vector3(3.02, 0.392, 0.303)
+
+[sub_resource type="BoxShape3D" id="post"]
+size = Vector3(0.337, 2.348, 0.335)
+
+[node name="CapeInn" type="Node3D"]
+
+[node name="Building" parent="." instance=ExtResource("1")]
+
+[node name="WallsAndPorch" type="StaticBody3D" parent="." groups=["large_building"]]
+
+[node name="Building" type="CollisionShape3D" parent="WallsAndPorch"]
+position = Vector3(0, 2.86, 0)
+shape = SubResource("building")
+
+[node name="Veranda" type="CollisionShape3D" parent="WallsAndPorch"]
+position = Vector3(0, 0.238, 4.33)
+shape = SubResource("veranda")
+
+[node name="LowerStep" type="CollisionShape3D" parent="WallsAndPorch"]
+position = Vector3(1.04, 0.073, 5.86)
+shape = SubResource("low_step")
+
+[node name="MiddleStep" type="CollisionShape3D" parent="WallsAndPorch"]
+position = Vector3(1.04, 0.136, 5.5815)
+shape = SubResource("middle_step")
+
+[node name="UpperStep" type="CollisionShape3D" parent="WallsAndPorch"]
+position = Vector3(1.04, 0.196, 5.2915)
+shape = SubResource("high_step")
+
+[node name="PorchPost1" type="CollisionShape3D" parent="WallsAndPorch"]
+position = Vector3(-5.36, 1.654, 4.94)
+shape = SubResource("post")
+
+[node name="PorchPost2" type="CollisionShape3D" parent="WallsAndPorch"]
+position = Vector3(-2.76, 1.654, 4.94)
+shape = SubResource("post")
+
+[node name="PorchPost3" type="CollisionShape3D" parent="WallsAndPorch"]
+position = Vector3(-0.53, 1.654, 4.94)
+shape = SubResource("post")
+
+[node name="PorchPost4" type="CollisionShape3D" parent="WallsAndPorch"]
+position = Vector3(2.68, 1.654, 4.94)
+shape = SubResource("post")
+
+[node name="PorchPost5" type="CollisionShape3D" parent="WallsAndPorch"]
+position = Vector3(5.37, 1.654, 4.94)
+shape = SubResource("post")

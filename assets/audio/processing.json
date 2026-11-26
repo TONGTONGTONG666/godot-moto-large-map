@@ -1,0 +1,56 @@
+[
+  {
+    "output": "twin_idle.wav",
+    "source": "090912-001.mp3",
+    "start": 2,
+    "duration": 1.6,
+    "nominal_rpm": 1400,
+    "peak": 0.86,
+    "rms": 0.15094896279096373
+  },
+  {
+    "output": "twin_rev.wav",
+    "source": "090912-003.mp3",
+    "start": 5.4,
+    "duration": 0.8,
+    "nominal_rpm": 4200,
+    "peak": 0.5648532120591223,
+    "rms": 0.24
+  },
+  {
+    "output": "four_idle.wav",
+    "source": "090912-022.mp3",
+    "start": 2,
+    "duration": 1.4,
+    "nominal_rpm": 1400,
+    "peak": 0.86,
+    "rms": 0.13550962460884122
+  },
+  {
+    "output": "four_rev.wav",
+    "source": "090912-022.mp3",
+    "start": 9,
+    "duration": 1.2,
+    "nominal_rpm": 4800,
+    "peak": 0.6790087850142589,
+    "rms": 0.24
+  },
+  {
+    "output": "single_idle.wav",
+    "source": "090913-008.mp3",
+    "start": 4,
+    "duration": 1.4,
+    "nominal_rpm": 1400,
+    "peak": 0.86,
+    "rms": 0.1981634157779175
+  },
+  {
+    "output": "single_rev.wav",
+    "source": "090913-008.mp3",
+    "start": 10.5,
+    "duration": 0.7,
+    "nominal_rpm": 4200,
+    "peak": 0.8493476344156292,
+    "rms": 0.24
+  }
+]

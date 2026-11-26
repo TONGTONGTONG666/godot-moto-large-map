@@ -1,0 +1,662 @@
+[gd_scene format=3]
+
+[ext_resource type="Terrain3DMaterial" path="res://assets/coast/terrain_material.tres" id="1_pfqas"]
+[ext_resource type="Terrain3DAssets" path="res://assets/coast/terrain_assets.tres" id="2_y3nma"]
+[ext_resource type="Script" path="res://addons/road-generator/nodes/road_manager.gd" id="3_a132t"]
+[ext_resource type="Script" path="res://addons/road-generator/nodes/road_container.gd" id="4_u303f"]
+[ext_resource type="Material" path="res://assets/coast/asphalt.tres" id="5_cjn7k"]
+[ext_resource type="Script" path="res://addons/road-generator/nodes/road_point.gd" id="6_1rryt"]
+[ext_resource type="Script" path="res://addons/road-generator/connectors/terrain3d_road_connector.gd" id="7_iomul"]
+
+[node name="CoastalHighway" type="Node3D" unique_id=194220634]
+
+[node name="Terrain3D" type="Terrain3D" parent="." unique_id=661251916]
+data_directory = "res://assets/coast/terrain_large"
+collision_mode = 3
+material = ExtResource("1_pfqas")
+assets = ExtResource("2_y3nma")
+collision_mode = 3
+displacement_sharpness = 0.5
+free_editor_textures = false
+top_level = true
+metadata/_edit_lock_ = true
+
+[node name="RoadManager" type="Node3D" parent="." unique_id=285496929]
+script = ExtResource("3_a132t")
+
+[node name="CoastalRoad" type="Node3D" parent="RoadManager" unique_id=1710822911]
+script = ExtResource("4_u303f")
+material_resource = ExtResource("5_cjn7k")
+density = 2.0
+collider_group_name = "road"
+
+[node name="Coast_00" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1775019213]
+transform = Transform3D(0.9284766, -0.009401602, 0.37127188, 0, 0.99967957, 0.025314573, -0.37139088, -0.023503989, 0.9281791, 450, 12, 0)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 26.09958234520346
+next_mag = 26.09958234520346
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_47")
+next_pt_init = NodePath("../Coast_01")
+
+[node name="Coast_01" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1883175910]
+transform = Transform3D(0.9999797, 0.00013753162, -0.006376425, 0, 0.9997675, 0.021563752, 0.006377908, -0.021563314, 0.99974716, 467.44614, 13.835945, 72.44204)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 24.023876641205916
+next_mag = 24.023876641205916
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_00")
+next_pt_init = NodePath("../Coast_02")
+
+[node name="Coast_02" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1727335567]
+transform = Transform3D(0.87161064, 0.0030509038, -0.4901893, 0, 0.9999806, 0.006223809, 0.49019882, -0.005424738, 0.8715938, 445.78595, 14.895328, 143.64458)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 26.846868474553165
+next_mag = 26.846868474553165
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_01")
+next_pt_init = NodePath("../Coast_03")
+
+[node name="Coast_03" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=200813793]
+transform = Transform3D(0.84358245, -0.004352064, -0.5369821, 0, 0.9999673, -0.008104405, 0.53699976, 0.0068367342, 0.84355474, 401.2388, 14.807674, 212.3893)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 26.531618752597772
+next_mag = 26.531618752597772
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_02")
+next_pt_init = NodePath("../Coast_04")
+
+[node name="Coast_04" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=588682661]
+transform = Transform3D(0.9904444, -0.003033704, -0.13787863, 0, 0.99975795, -0.02199739, 0.13791199, 0.021787193, 0.9902048, 378.6666, 13.7403345, 277.5)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 21.18674370043092
+next_mag = 21.18674370043092
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_03")
+next_pt_init = NodePath("../Coast_05")
+
+[node name="Coast_05" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=711173713]
+transform = Transform3D(0.8502551, -0.012172388, -0.52623016, 0, 0.9997326, -0.023125116, 0.5263709, 0.019662246, 0.85002774, 357.0061, 12.210172, 337.86258)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 22.609739257310245
+next_mag = 22.609739257310245
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_04")
+next_pt_init = NodePath("../Coast_06")
+
+[node name="Coast_06" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=976520281]
+transform = Transform3D(0.77675927, -0.012146811, -0.6296804, 0, 0.9998139, -0.01928685, 0.6297975, 0.01498124, 0.77661484, 318.19806, 10.76008, 392.44427)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 22.056717523688363
+next_mag = 22.056717523688363
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_05")
+next_pt_init = NodePath("../Coast_07")
+
+[node name="Coast_07" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1964200762]
+transform = Transform3D(0.6873588, -0.008870271, -0.7262639, 0, 0.9999255, -0.012212654, 0.72631806, 0.008394475, 0.68730754, 273.94266, 9.724055, 440.3111)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 21.456466409418603
+next_mag = 21.456466409418603
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_06")
+next_pt_init = NodePath("../Coast_08")
+
+[node name="Coast_08" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=143266160]
+transform = Transform3D(0.58003676, -0.0043322872, -0.8145788, 0, 0.9999858, -0.0053183637, 0.8145903, 0.0030848465, 0.5800286, 225, 9.174646, 480.6441)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 20.88239419344173
+next_mag = 20.88239419344173
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_07")
+next_pt_init = NodePath("../Coast_09")
+
+[node name="Coast_09" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1741888542]
+transform = Transform3D(0.45496246, -0.00056300993, -0.89051044, 0, 0.99999976, -0.0006322327, 0.8905106, 0.00028764215, 0.45496237, 172.20755, 9.003901, 512.7531)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 20.377750072815388
+next_mag = 20.377750072815388
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_08")
+next_pt_init = NodePath("../Coast_10")
+
+[node name="Coast_10" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=244090218]
+transform = Transform3D(0.3137844, 0.0013035103, -0.9494934, 0, 0.99999917, 0.0013728469, 0.9494943, -0.00043077793, 0.3137841, 116.46857, 9.038868, 536.0888)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 19.981856343250467
+next_mag = 19.981856343250467
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_09")
+next_pt_init = NodePath("../Coast_11")
+
+[node name="Coast_11" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1974742614]
+transform = Transform3D(0.16022119, 0.0012329529, -0.9870804, 0, 0.9999993, 0.0012490897, 0.98708117, -0.00020013064, 0.16022107, 58.736786, 9.125183, 550.2519)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 19.728798987976848
+next_mag = 19.728798987976848
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_10")
+next_pt_init = NodePath("../Coast_12")
+
+[node name="Coast_12" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=149382733]
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 2.7553643e-14, 9.164866, 555)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 19.64196225161529
+next_mag = 19.64196225161529
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_11")
+next_pt_init = NodePath("../Coast_13")
+
+[node name="Coast_13" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1830658563]
+transform = Transform3D(-0.16022119, -0.0012329529, -0.9870804, 0, 0.9999993, -0.0012490897, 0.98708117, -0.00020013064, -0.16022107, -58.736786, 9.125183, 550.2519)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 19.728798987976848
+next_mag = 19.728798987976848
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_12")
+next_pt_init = NodePath("../Coast_14")
+
+[node name="Coast_14" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1296660510]
+transform = Transform3D(-0.3137844, -0.0013035103, -0.9494934, 0, 0.99999917, -0.0013728469, 0.9494943, -0.00043077793, -0.3137841, -116.46857, 9.038868, 536.0888)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 19.981856343250467
+next_mag = 19.981856343250467
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_13")
+next_pt_init = NodePath("../Coast_15")
+
+[node name="Coast_15" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1237624988]
+transform = Transform3D(-0.45496246, 0.00056300993, -0.89051044, 0, 0.99999976, 0.0006322327, 0.8905106, 0.00028764215, -0.45496237, -172.20755, 9.003901, 512.7531)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 20.377750072815388
+next_mag = 20.377750072815388
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_14")
+next_pt_init = NodePath("../Coast_16")
+
+[node name="Coast_16" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1844749769]
+transform = Transform3D(-0.58003676, 0.0043322872, -0.8145788, 0, 0.9999858, 0.0053183637, 0.8145903, 0.0030848465, -0.5800286, -225, 9.174646, 480.6441)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 20.88239419344173
+next_mag = 20.88239419344173
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_15")
+next_pt_init = NodePath("../Coast_17")
+
+[node name="Coast_17" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=386422286]
+transform = Transform3D(-0.6873588, 0.008870271, -0.7262639, 0, 0.9999255, 0.012212654, 0.72631806, 0.008394475, -0.68730754, -273.94266, 9.724055, 440.3111)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 21.456466409418603
+next_mag = 21.456466409418603
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_16")
+next_pt_init = NodePath("../Coast_18")
+
+[node name="Coast_18" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1722149211]
+transform = Transform3D(-0.77675927, 0.012146811, -0.6296804, 0, 0.9998139, 0.01928685, 0.6297975, 0.01498124, -0.77661484, -318.19806, 10.76008, 392.44427)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 22.056717523688363
+next_mag = 22.056717523688363
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_17")
+next_pt_init = NodePath("../Coast_19")
+
+[node name="Coast_19" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1987514464]
+transform = Transform3D(-0.8490809, 0.012199277, -0.52812195, 0, 0.9997334, 0.023093197, 0.5282628, 0.019607993, -0.84885454, -357.009, 12.210172, 337.86258)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 22.640986629017096
+next_mag = 22.640986629017096
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_18")
+next_pt_init = NodePath("../Coast_20")
+
+[node name="Coast_20" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=302935238]
+transform = Transform3D(-0.9056705, 0.00852857, -0.4238965, 0, 0.9997977, 0.020115392, 0.42398226, 0.018217918, -0.9054873, -389.71143, 13.7403345, 277.5)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 23.168979028749824
+next_mag = 23.168979028749824
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_19")
+next_pt_init = NodePath("../Coast_21")
+
+[node name="Coast_21" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=802273167]
+transform = Transform3D(-0.94796294, 0.0028995334, -0.3183676, 0, 0.9999586, 0.009107124, 0.3183808, 0.008633216, -0.9479236, -415.7458, 14.807674, 212.3893)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 23.61041975212378
+next_mag = 23.61041975212378
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_20")
+next_pt_init = NodePath("../Coast_22")
+
+[node name="Coast_22" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=848500455]
+transform = Transform3D(-0.977203, -0.00148143, -0.21230207, 0, 0.99997574, -0.0069777654, 0.21230723, -0.006818693, -0.9771792, -434.66663, 14.895328, 143.64458)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 23.946031283436785
+next_mag = 23.946031283436785
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_21")
+next_pt_init = NodePath("../Coast_23")
+
+[node name="Coast_23" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1920602097]
+transform = Transform3D(-0.99434906, -0.0022763133, -0.10613509, 0, 0.99977005, -0.021442391, 0.10615949, -0.021321222, -0.99412054, -446.15018, 13.835945, 72.44204)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 24.15985026253304
+next_mag = 24.15985026253304
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_22")
+next_pt_init = NodePath("../Coast_24")
+
+[node name="Coast_24" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1312545009]
+transform = Transform3D(-1, 0, 0, 0, 0.9996283, -0.027263235, 0, -0.027263235, -0.9996283, -450, 12, 6.796565e-14)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 24.234093740640844
+next_mag = 24.234093740640844
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_23")
+next_pt_init = NodePath("../Coast_25")
+
+[node name="Coast_25" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=48010564]
+transform = Transform3D(-0.99434906, 0.0022763133, 0.10613509, 0, 0.99977005, -0.021442391, -0.10615949, -0.021321222, -0.99412054, -446.15018, 10.164055, -72.44204)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 24.15985026253304
+next_mag = 24.15985026253304
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_24")
+next_pt_init = NodePath("../Coast_26")
+
+[node name="Coast_26" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=341151117]
+transform = Transform3D(-0.977203, 0.00148143, 0.21230207, 0, 0.99997574, -0.0069777654, -0.21230723, -0.006818693, -0.9771792, -434.66663, 9.104672, -143.64458)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 23.946031283436785
+next_mag = 23.946031283436785
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_25")
+next_pt_init = NodePath("../Coast_27")
+
+[node name="Coast_27" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1223839412]
+transform = Transform3D(-0.94796294, -0.0028995334, 0.3183676, 0, 0.9999586, 0.009107124, -0.3183808, 0.008633216, -0.9479236, -415.7458, 9.192326, -212.3893)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 23.61041975212378
+next_mag = 23.61041975212378
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_26")
+next_pt_init = NodePath("../Coast_28")
+
+[node name="Coast_28" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1738927748]
+transform = Transform3D(-0.9056705, -0.00852857, 0.4238965, 0, 0.9997977, 0.020115392, -0.42398226, 0.018217918, -0.9054873, -389.71143, 10.2596655, -277.5)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 23.168979028749824
+next_mag = 23.168979028749824
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_27")
+next_pt_init = NodePath("../Coast_29")
+
+[node name="Coast_29" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=986582516]
+transform = Transform3D(-0.8490809, -0.012199277, 0.52812195, 0, 0.9997334, 0.023093197, -0.5282628, 0.019607993, -0.84885454, -357.009, 11.789828, -337.86258)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 22.640986629017096
+next_mag = 22.640986629017096
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_28")
+next_pt_init = NodePath("../Coast_30")
+
+[node name="Coast_30" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=322370082]
+transform = Transform3D(-0.77675927, -0.012146811, 0.6296804, 0, 0.9998139, 0.01928685, -0.6297975, 0.01498124, -0.77661484, -318.19806, 13.23992, -392.44427)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 22.056717523688363
+next_mag = 22.056717523688363
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_29")
+next_pt_init = NodePath("../Coast_31")
+
+[node name="Coast_31" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=401590961]
+transform = Transform3D(-0.6873588, -0.008870271, 0.7262639, 0, 0.9999255, 0.012212654, -0.72631806, 0.008394475, -0.68730754, -273.94266, 14.275945, -440.3111)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 21.456466409418603
+next_mag = 21.456466409418603
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_30")
+next_pt_init = NodePath("../Coast_32")
+
+[node name="Coast_32" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=817399111]
+transform = Transform3D(-0.58003676, -0.0043322872, 0.8145788, 0, 0.9999858, 0.0053183637, -0.8145903, 0.0030848465, -0.5800286, -225, 14.825354, -480.6441)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 20.88239419344173
+next_mag = 20.88239419344173
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_31")
+next_pt_init = NodePath("../Coast_33")
+
+[node name="Coast_33" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1610377930]
+transform = Transform3D(-0.45496246, -0.00056300993, 0.89051044, 0, 0.99999976, 0.0006322327, -0.8905106, 0.00028764215, -0.45496237, -172.20755, 14.996099, -512.7531)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 20.377750072815388
+next_mag = 20.377750072815388
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_32")
+next_pt_init = NodePath("../Coast_34")
+
+[node name="Coast_34" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1625889881]
+transform = Transform3D(-0.3137844, 0.0013035103, 0.9494934, 0, 0.99999917, -0.0013728469, -0.9494943, -0.00043077793, -0.3137841, -116.46857, 14.961132, -536.0888)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 19.981856343250467
+next_mag = 19.981856343250467
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_33")
+next_pt_init = NodePath("../Coast_35")
+
+[node name="Coast_35" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=37383310]
+transform = Transform3D(-0.16022119, 0.0012329529, 0.9870804, 0, 0.9999993, -0.0012490897, -0.98708117, -0.00020013064, -0.16022107, -58.736786, 14.874817, -550.2519)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 19.728798987976848
+next_mag = 19.728798987976848
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_34")
+next_pt_init = NodePath("../Coast_36")
+
+[node name="Coast_36" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=946840637]
+transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, -8.266093e-14, 14.835134, -555)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 19.64196225161529
+next_mag = 19.64196225161529
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_35")
+next_pt_init = NodePath("../Coast_37")
+
+[node name="Coast_37" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1259533942]
+transform = Transform3D(0.16022119, -0.0012329529, 0.9870804, 0, 0.9999993, 0.0012490897, -0.98708117, -0.00020013064, 0.16022107, 58.736786, 14.874817, -550.2519)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 19.728798987976848
+next_mag = 19.728798987976848
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_36")
+next_pt_init = NodePath("../Coast_38")
+
+[node name="Coast_38" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1733673265]
+transform = Transform3D(0.3137844, -0.0013035103, 0.9494934, 0, 0.99999917, 0.0013728469, -0.9494943, -0.00043077793, 0.3137841, 116.46857, 14.961132, -536.0888)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 19.981856343250467
+next_mag = 19.981856343250467
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_37")
+next_pt_init = NodePath("../Coast_39")
+
+[node name="Coast_39" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1896115330]
+transform = Transform3D(0.45496246, 0.00056300993, 0.89051044, 0, 0.99999976, -0.0006322327, -0.8905106, 0.00028764215, 0.45496237, 172.20755, 14.996099, -512.7531)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 20.377750072815388
+next_mag = 20.377750072815388
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_38")
+next_pt_init = NodePath("../Coast_40")
+
+[node name="Coast_40" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=864727722]
+transform = Transform3D(0.58003676, 0.0043322872, 0.8145788, 0, 0.9999858, -0.0053183637, -0.8145903, 0.0030848465, 0.5800286, 225, 14.825354, -480.6441)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 20.88239419344173
+next_mag = 20.88239419344173
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_39")
+next_pt_init = NodePath("../Coast_41")
+
+[node name="Coast_41" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=540904310]
+transform = Transform3D(0.6873588, 0.008870271, 0.7262639, 0, 0.9999255, -0.012212654, -0.72631806, 0.008394475, 0.68730754, 273.94266, 14.275945, -440.3111)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 21.456466409418603
+next_mag = 21.456466409418603
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_40")
+next_pt_init = NodePath("../Coast_42")
+
+[node name="Coast_42" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1902541952]
+transform = Transform3D(0.77675927, 0.012146811, 0.6296804, 0, 0.9998139, -0.01928685, -0.6297975, 0.01498124, 0.77661484, 318.19806, 13.23992, -392.44427)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 22.056717523688363
+next_mag = 22.056717523688363
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_41")
+next_pt_init = NodePath("../Coast_43")
+
+[node name="Coast_43" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1312873917]
+transform = Transform3D(0.8479058, 0.012225851, 0.5300059, 0, 0.99973404, -0.023061253, -0.5301469, 0.019553771, 0.84768033, 357.0119, 11.789828, -337.86258)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 22.67234855754749
+next_mag = 22.67234855754749
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_42")
+next_pt_init = NodePath("../Coast_44")
+
+[node name="Coast_44" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=519883904]
+transform = Transform3D(0.7820083, 0.01082597, 0.623174, 0, 0.9998492, -0.017369688, -0.623268, 0.01358324, 0.7818904, 400.75626, 10.2596655, -277.5)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 26.831403303374184
+next_mag = 26.831403303374184
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_43")
+next_pt_init = NodePath("../Coast_45")
+
+[node name="Coast_45" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=640949628]
+transform = Transform3D(0.99938303, 0.00033722297, 0.035121847, 0, 0.999954, -0.009601074, -0.035123464, 0.009595151, 0.99933696, 430.25278, 9.192326, -212.3893)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 22.395723133913002
+next_mag = 22.395723133913002
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_44")
+next_pt_init = NodePath("../Coast_46")
+
+[node name="Coast_46" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=1348806347]
+transform = Transform3D(0.99192166, 0.0008984772, -0.12684916, 0, 0.9999749, 0.007082858, 0.12685235, -0.0070256405, 0.9918967, 423.5473, 9.104672, -143.64458)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 23.59072397081005
+next_mag = 23.59072397081005
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_45")
+next_pt_init = NodePath("../Coast_47")
+
+[node name="Coast_47" type="Node3D" parent="RoadManager/CoastalRoad" unique_id=907139538]
+transform = Transform3D(0.9792116, -0.0042832186, 0.20279607, 0, 0.9997771, 0.021116108, -0.2028413, -0.020677138, 0.9789933, 424.85422, 10.164055, -72.44204)
+script = ExtResource("6_1rryt")
+traffic_dir = Array[int]([2, 1])
+lanes = Array[int]([5, 5])
+prior_mag = 24.533164309354216
+next_mag = 24.533164309354216
+lane_width = 3.4
+shoulder_width_l = 0.65
+shoulder_width_r = 0.65
+prior_pt_init = NodePath("../Coast_46")
+next_pt_init = NodePath("../Coast_00")
+
+[node name="TerrainRoadConnector" type="Node" parent="." unique_id=413860334 node_paths=PackedStringArray("terrain", "road_manager")]
+script = ExtResource("7_iomul")
+terrain = NodePath("../Terrain3D")
+road_manager = NodePath("../RoadManager")
+offset = -0.16
+edge_falloff = 5.0

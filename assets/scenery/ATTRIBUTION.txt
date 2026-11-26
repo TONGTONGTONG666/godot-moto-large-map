@@ -1,0 +1,4 @@
+Poly Haven CC0 assets. https://polyhaven.com/license
+https://polyhaven.com/a/coast_rocks_01
+https://polyhaven.com/a/shrub_01
+Meshes decimated for real-time use in Blender. Original downloads retained here.

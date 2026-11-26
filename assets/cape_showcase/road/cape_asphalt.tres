@@ -1,0 +1,21 @@
+[gd_resource type="ShaderMaterial" load_steps=8 format=3]
+
+[ext_resource type="Shader" path="res://assets/cape_showcase/road/cape_paving.gdshader" id="1"]
+[ext_resource type="Texture2D" path="res://assets/surfaces/asphalt_02_color.jpg" id="2"]
+[ext_resource type="Texture2D" path="res://assets/surfaces/asphalt_02_normal.jpg" id="3"]
+[ext_resource type="Texture2D" path="res://assets/surfaces/asphalt_02_roughness.jpg" id="4"]
+[ext_resource type="Texture2D" path="res://assets/surfaces/brown_mud_rocks_01_color.jpg" id="5"]
+[ext_resource type="Cubemap" path="res://assets/cape_showcase/road/reflection_overcast.res" id="6"]
+[ext_resource type="Cubemap" path="res://assets/cape_showcase/road/reflection_night.res" id="7"]
+
+[resource]
+resource_name = "Cape asphalt"
+shader = ExtResource("1")
+shader_parameter/surface_kind = 0
+shader_parameter/reflection_origin = Vector3(4460.142, 13.38128, -148.853)
+shader_parameter/cape_overcast = ExtResource("6")
+shader_parameter/cape_night = ExtResource("7")
+shader_parameter/asphalt_albedo = ExtResource("2")
+shader_parameter/asphalt_normal = ExtResource("3")
+shader_parameter/asphalt_roughness = ExtResource("4")
+shader_parameter/gravel_albedo = ExtResource("5")

@@ -1,0 +1,35 @@
+Motorcycle field recordings: dklon, "Engines - Startup, Idle & Rev" (2016).
+Source: https://opengameart.org/content/engines-startup-idle-rev
+Original archive: https://opengameart.org/sites/default/files/Startup%2C%20Idle%20%26%20Rev.zip
+License: Creative Commons Attribution-ShareAlike 3.0 Unported
+https://creativecommons.org/licenses/by-sa/3.0/
+https://creativecommons.org/licenses/by-sa/3.0/legalcode
+
+Changes by this project: excerpted, mono 44.1 kHz, filtered, normalized and crossfaded into looping WAV samples. See processing.json for exact excerpts.
+Derived WAV audio files are distributed under CC BY-SA 3.0. Original recordings retained in source/.
+No endorsement by dklon is implied. Actual vehicle models, cylinder counts and RPM were not supplied by the author. The filenames single/twin/four denote artistic sound presets. Their playback RPM anchors are estimates.
+
+Model-specific engine mixes (CC BY-SA 3.0):
+The BMW S 1000 RR, Yamaha MT-07 and Honda Africa Twin CRF1100L loops combine dklon's
+motorcycle field recordings with simulated firing pulses and exhaust harmonics.
+Each mix is a sound simulation. The donor motorcycles were not identified.
+
+bmw_s1000rr_*.wav: four_idle.wav and four_rev.wav (090912-022.mp3).
+Even 180-degree firing intervals, with a brighter upper register under load.
+yamaha_mt07_*.wav: twin_idle.wav and twin_rev.wav (090912-001.mp3 and 090912-003.mp3).
+270/450-degree intervals, with a sharper midrange and intake character.
+honda_crf1100l_*.wav: same credited twin donors. 270/450-degree intervals, with
+more low exhaust energy and a softer upper register.
+
+tools/bake_oem_engine_audio.py documents and reproduces the mixes. The donor
+layers are time scaled, detoned, filtered and blended with the synthesized
+harmonics into 48 kHz mono PCM loops. The resulting WAVs are licensed under
+CC BY-SA 3.0 (https://creativecommons.org/licenses/by-sa/3.0/).
+
+Gear shift effects (CC0 1.0):
+shift_up.wav: MMMtOoP, "230104-076_normalized_motorbike_gear_change.wav".
+https://freesound.org/people/mmmtoop/sounds/674042/ (0.979–1.085 s)
+shift_down.wav and shift_neutral.wav: Mihacappy, "gearselect.wav".
+https://freesound.org/people/Mihacappy/sounds/827343/ (2.284–2.386 s and 4.463–4.536 s)
+Excerpts are mono, band-pass filtered, level matched, and faded at both ends.
+https://creativecommons.org/publicdomain/zero/1.0/

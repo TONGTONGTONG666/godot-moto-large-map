@@ -1,0 +1,234 @@
+{
+  "asset": "cape_inn.glb",
+  "root": "CapeInn",
+  "units": "Godot local XYZ in meters, +Y up, front faces +Z",
+  "main_wall_bounds_xyz": {
+    "min": [
+      -5.86,
+      0.0,
+      -3.48
+    ],
+    "max": [
+      5.86,
+      5.72,
+      3.48
+    ]
+  },
+  "render_bounds_xyz_m": {
+    "min": [
+      -6.185,
+      0.0,
+      -4.1075
+    ],
+    "max": [
+      6.185,
+      8.233,
+      6.0
+    ]
+  },
+  "render_surfaces": 5,
+  "triangles": 162015,
+  "embedded_images": 4,
+  "glb_bytes": 20066704,
+  "mesh_nodes": [
+    "Cape_Emissive_Lantern",
+    "Cape_Emissive_Room",
+    "Cape_Glass",
+    "Cape_Limewash",
+    "Cape_Weathered_Atlas"
+  ],
+  "materials": [
+    "Cape_Emissive_Lantern",
+    "Cape_Emissive_Room",
+    "Cape_Glass",
+    "Cape_Limewash",
+    "Cape_Weathered_Atlas"
+  ],
+  "fixture_markers": [
+    {
+      "name": "FX_Lantern_Porch_Left",
+      "position_xyz": [
+        -3.42,
+        2.406,
+        4.91
+      ]
+    },
+    {
+      "name": "FX_Lantern_Porch_Right",
+      "position_xyz": [
+        3.73,
+        2.414,
+        4.98
+      ]
+    },
+    {
+      "name": "FX_Lantern_Door_Left",
+      "position_xyz": [
+        -0.19,
+        2.426,
+        3.79
+      ]
+    },
+    {
+      "name": "FX_Lantern_Door_Right",
+      "position_xyz": [
+        2.37,
+        2.428,
+        3.81
+      ]
+    },
+    {
+      "name": "FX_Cafe_Interior_Left",
+      "position_xyz": [
+        -2.86,
+        2.45,
+        2.28
+      ]
+    },
+    {
+      "name": "FX_Cafe_Interior_Right",
+      "position_xyz": [
+        3.81,
+        2.56,
+        2.14
+      ]
+    }
+  ],
+  "box_colliders": [
+    {
+      "name": "COL_Building",
+      "center_xyz": [
+        0,
+        2.86,
+        0
+      ],
+      "size_xyz": [
+        11.72,
+        5.72,
+        6.96
+      ]
+    },
+    {
+      "name": "COL_Veranda",
+      "center_xyz": [
+        0,
+        0.238,
+        4.33
+      ],
+      "size_xyz": [
+        11.64,
+        0.476,
+        1.7
+      ]
+    },
+    {
+      "name": "COL_Step_Low",
+      "center_xyz": [
+        1.04,
+        0.073,
+        5.86
+      ],
+      "size_xyz": [
+        3.02,
+        0.146,
+        0.28
+      ]
+    },
+    {
+      "name": "COL_Step_Middle",
+      "center_xyz": [
+        1.04,
+        0.136,
+        5.5815
+      ],
+      "size_xyz": [
+        3.02,
+        0.272,
+        0.277
+      ]
+    },
+    {
+      "name": "COL_Step_High",
+      "center_xyz": [
+        1.04,
+        0.196,
+        5.2915
+      ],
+      "size_xyz": [
+        3.02,
+        0.392,
+        0.303
+      ]
+    },
+    {
+      "name": "COL_Post_01",
+      "center_xyz": [
+        -5.36,
+        1.654,
+        4.94
+      ],
+      "size_xyz": [
+        0.337,
+        2.348,
+        0.335
+      ]
+    },
+    {
+      "name": "COL_Post_02",
+      "center_xyz": [
+        -2.76,
+        1.654,
+        4.94
+      ],
+      "size_xyz": [
+        0.337,
+        2.348,
+        0.335
+      ]
+    },
+    {
+      "name": "COL_Post_03",
+      "center_xyz": [
+        -0.53,
+        1.654,
+        4.94
+      ],
+      "size_xyz": [
+        0.337,
+        2.348,
+        0.335
+      ]
+    },
+    {
+      "name": "COL_Post_04",
+      "center_xyz": [
+        2.68,
+        1.654,
+        4.94
+      ],
+      "size_xyz": [
+        0.337,
+        2.348,
+        0.335
+      ]
+    },
+    {
+      "name": "COL_Post_05",
+      "center_xyz": [
+        5.37,
+        1.654,
+        4.94
+      ],
+      "size_xyz": [
+        0.337,
+        2.348,
+        0.335
+      ]
+    }
+  ],
+  "collision_note": "Each size is the full BoxShape3D size. The building collider closes the interior for roadside use.",
+  "texture_sources": [
+    "Poly Haven aerial_rocks_02 color and normal, assets/surfaces/ATTRIBUTION.txt (CC0)",
+    "Poly Haven modular_urban_apartments_facade plaster color and normal, assets/scenery/modular_urban_apartments_facade/SOURCE.txt (CC0)"
+  ]
+}

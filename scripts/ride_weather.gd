@@ -1,0 +1,359 @@
+extends Node3D
+
+const Precipitation = preload("res://assets/weather/precipitation.gdshader")
+const Surfaces = preload("res://scripts/ride_weather_surfaces.gd")
+const DaylightSky = preload("res://assets/coast/daylight_sky.gdshader")
+const ValleyMist = preload("res://assets/weather/valley_mist.gdshader")
+
+enum Mode { SUNNY, RAIN, SNOW, LIGHT_RAIN, HEAVY_RAIN = 1 }
+enum Quality { LOW, MEDIUM, HIGH }
+
+const LABELS := ["晴", "大雨", "雪", "小雨"]
+const STORM := [Vector2.ZERO, Vector2(1.0, 0.0), Vector2(0.0, 1.0), Vector2(0.34, 0.0)]
+const SURFACE_TARGETS := [Vector2.ZERO, Vector2(1.0, 0.0), Vector2(0.0, 1.0), Vector2(0.42, 0.0)]
+const PARTICLES := [Vector2i(380, 220), Vector2i(800, 440), Vector2i(1320, 720)]
+const FALLOUT_SIZE := Vector3(23.0, 13.0, 27.0)
+const ATMOSPHERE_INTERVAL := 0.05
+const SIERRA_MIST := [
+	[Vector2(5387, 640), Vector3(144, 23, 107), 21.0, -.55],
+	[Vector2(5488, 697), Vector3(190, 29, 132), 24.0, .36],
+	[Vector2(5618, 727), Vector3(206, 33, 108), 24.0, -.27],
+]
+
+var mode: Mode = Mode.SUNNY
+var quality: Quality = Quality.MEDIUM
+var surface_state: Vector2:
+	get: return _surface_state
+var rainfall: float:
+	get: return _storm.x
+var morning_mist := 0.0
+
+var _world_surfaces: Surfaces
+var _camera: Camera3D
+var _environment: Environment
+var _sun: DirectionalLight3D
+var _rain: MultiMeshInstance3D
+var _snow: MultiMeshInstance3D
+var _lighting_base := {}
+var _last_lighting := {}
+var _storm := Vector2.ZERO
+var _storm_from := Vector2.ZERO
+var _surface_state := Vector2.ZERO
+var _surface_from := Vector2.ZERO
+var _elapsed := 0.0
+var _transition_seconds := 0.0
+var _surface_seconds := 0.0
+var _weather_time := 0.0
+var _particles_warmed := false
+var _atmosphere_clock := 0.0
+var _last_surface := Vector2.ZERO
+var _last_storm := Vector2.ZERO
+var _lit_by_weather := false
+var _sky_cover := 0.0
+var _rain_last_eye := Vector3.INF
+var _rain_eye_motion := Vector3.ZERO
+var _mist_banks: Node3D
+var _mist_finish: ShaderMaterial
+var _mist_density := 0.0
+var _ridge_clouds: Node3D
+var _cloud_finish: ShaderMaterial
+
+func _ready() -> void:
+	process_priority = 100
+	process_physics_priority = -20
+
+func setup(world: Node3D, camera: Camera3D, environment: Environment = null,
+		sun: DirectionalLight3D = null) -> void:
+	if _lit_by_weather:
+		_apply_atmosphere(Vector2.ZERO)
+	if _world_surfaces != null:
+		_world_surfaces.restore()
+	_clear_mist()
+	_camera = camera
+	_environment = environment
+	_sun = sun
+	_lighting_base.clear()
+	_last_lighting.clear()
+	_sky_cover = 0.0
+	_last_storm = Vector2.ZERO
+	for child in world.get_children():
+		if _environment == null and child is WorldEnvironment:
+			_environment = child.environment
+		if _sun == null and child is DirectionalLight3D:
+			_sun = child
+	_world_surfaces = Surfaces.new()
+	_world_surfaces.bind(world)
+	if world.has_method("weather_surface_materials"):
+		for material: ShaderMaterial in world.weather_surface_materials():
+			register_surface_material(material)
+	_world_surfaces.apply(_surface_state, _storm.x)
+	_add_valley_mist(world)
+	if _rain == null and DisplayServer.get_name() != "headless":
+		_rain = _make_particles(false, PARTICLES[Quality.HIGH].x)
+		_snow = _make_particles(true, PARTICLES[Quality.HIGH].y)
+		set_quality(quality)
+	_last_surface = _surface_state
+	_atmosphere_clock = ATMOSPHERE_INTERVAL
+
+func register_surface_material(material: Material) -> void:
+	if _world_surfaces != null:
+		_world_surfaces.register_surface_material(material)
+
+func set_camera(camera: Camera3D) -> void:
+	_camera = camera
+	_rain_last_eye = Vector3.INF
+	_rain_eye_motion = Vector3.ZERO
+
+func set_weather(next_mode: Mode, seconds: float = 4.0) -> void:
+	if next_mode < Mode.SUNNY or next_mode > Mode.LIGHT_RAIN:
+		return
+	if next_mode == mode and seconds > 0.0:
+		return
+	mode = next_mode
+	_storm_from = _storm
+	_surface_from = _surface_state
+	_elapsed = 0.0
+	_transition_seconds = maxf(0.0, seconds)
+	var surface_lag := 2.0 if mode == Mode.SNOW else (2.3 if mode == Mode.SUNNY else 1.45)
+	_surface_seconds = _transition_seconds * surface_lag
+	_advance_weather(0.0)
+	_atmosphere_clock = ATMOSPHERE_INTERVAL
+
+func set_quality(next_quality: Quality) -> void:
+	if next_quality < Quality.LOW or next_quality > Quality.HIGH:
+		return
+	quality = next_quality
+	if _rain != null:
+		_rain.multimesh.visible_instance_count = PARTICLES[quality].x
+		_snow.multimesh.visible_instance_count = PARTICLES[quality].y
+
+func _physics_process(delta: float) -> void:
+	_advance_weather(delta)
+
+func _advance_weather(delta: float) -> void:
+	var duration := maxf(_transition_seconds, _surface_seconds)
+	if delta > 0.0 and _elapsed >= duration:
+		return
+	_elapsed = minf(_elapsed + delta, duration)
+	var storm_progress := 1.0 if _transition_seconds == 0.0 else smoothstep(0.0, _transition_seconds, _elapsed)
+	var surface_progress := 1.0 if _surface_seconds == 0.0 else smoothstep(0.0, _surface_seconds, _elapsed)
+	_storm = _storm_from.lerp(STORM[mode], storm_progress)
+	_surface_state = _surface_from.lerp(SURFACE_TARGETS[mode], surface_progress)
+
+func _process(delta: float) -> void:
+	if _world_surfaces == null:
+		return
+	_atmosphere_clock += delta
+	if _atmosphere_clock >= ATMOSPHERE_INTERVAL:
+		_atmosphere_clock = 0.0
+		if _surface_state != _last_surface or _storm != _last_storm:
+			_world_surfaces.apply(_surface_state, _storm.x)
+			_last_surface = _surface_state
+		if _storm != _last_storm:
+			_apply_atmosphere(_storm)
+		_update_valley_mist()
+	_update_precipitation(delta)
+
+func _add_valley_mist(world: Node3D) -> void:
+	if _environment == null or DisplayServer.get_name() == "headless" \
+			or RenderingServer.get_current_rendering_method() != "forward_plus" \
+			or not "regional" in world or world.regional == null:
+		return
+	_mist_finish = ShaderMaterial.new()
+	_mist_finish.shader = ValleyMist
+	_mist_banks = Node3D.new()
+	_mist_banks.name = "SierraValleyMist"
+	add_child(_mist_banks)
+	for bank: Array in SIERRA_MIST:
+		var at: Vector2 = bank[0]
+		var volume := FogVolume.new()
+		volume.shape = RenderingServer.FOG_VOLUME_SHAPE_BOX
+		volume.size = bank[1]
+		volume.rotation.y = bank[3]
+		volume.material = _mist_finish
+		_mist_banks.add_child(volume)
+		volume.global_position = Vector3(at.x, world.height_at(at.x, at.y) + float(bank[2]), at.y)
+	_mist_banks.hide()
+	_cloud_finish = ShaderMaterial.new()
+	_cloud_finish.shader = preload("res://assets/weather/hillside_cloud.gdshader")
+	_ridge_clouds = Node3D.new()
+	add_child(_ridge_clouds)
+	for patch: Array in [[Vector2(4618,-161),Vector2(137,19),-1.13,7.0],
+			[Vector2(4691,-276),Vector2(183,23),-1.0,9.0],
+			[Vector2(5488,697),Vector2(204,26),.25,33.0]]:
+		var at: Vector2 = patch[0]
+		var panel := QuadMesh.new()
+		panel.size = patch[1]
+		var bank := MeshInstance3D.new()
+		bank.mesh = panel
+		bank.material_override = _cloud_finish
+		bank.position = Vector3(at.x,world.height_at(at.x,at.y)+float(patch[3]),at.y)
+		bank.rotation.y = patch[2]
+		bank.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		bank.visibility_range_end = 560
+		_ridge_clouds.add_child(bank)
+	_ridge_clouds.hide()
+
+func _update_valley_mist() -> void:
+	if _mist_finish == null or not is_instance_valid(_camera) or not _camera.is_inside_tree():
+		return
+	var eye := _camera.global_position
+	var cloud := maxf(morning_mist*.62, maxf(_sky_cover,_storm.x))
+	_ridge_clouds.visible = cloud > .015
+	if _ridge_clouds.visible:
+		_cloud_finish.set_shader_parameter("density",cloud*.52)
+	var distance := Vector2(eye.x, eye.z).distance_to(Vector2(5472.0, 700.0))
+	var rain_cloud := smoothstep(.08, .55, _storm.x)
+	var amount := (.032 * rain_cloud + .015 * _storm.y) * (1.0 - smoothstep(360.0, 555.0, distance))
+	if quality == Quality.LOW:
+		amount = 0.0
+	if is_equal_approx(amount, _mist_density):
+		return
+	_mist_density = amount
+	_mist_finish.set_shader_parameter("weather_density", amount)
+	var active := amount > .0001
+	if active != _mist_banks.visible:
+		_mist_banks.visible = active
+		if active:
+			_environment.volumetric_fog_length = 505.0
+			_environment.volumetric_fog_density = 0.0
+			_environment.volumetric_fog_ambient_inject = .65
+			_environment.volumetric_fog_sky_affect = 0.0
+		_environment.volumetric_fog_enabled = active
+
+func _clear_mist() -> void:
+	if _mist_banks == null:
+		return
+	if _environment != null and _mist_banks.visible:
+		_environment.volumetric_fog_enabled = false
+	_mist_banks.queue_free()
+	_ridge_clouds.queue_free()
+	_mist_banks = null
+	_mist_finish = null
+	_mist_density = 0.0
+
+func _update_precipitation(delta: float) -> void:
+	if _rain == null:
+		return
+	if not is_instance_valid(_camera) or not _camera.is_inside_tree():
+		_rain.hide()
+		_snow.hide()
+		return
+	if _storm == Vector2.ZERO and _particles_warmed:
+		_rain.hide()
+		_snow.hide()
+		_rain_last_eye = Vector3.INF
+		_rain_eye_motion = Vector3.ZERO
+		return
+	_weather_time += delta
+	var anchor := _camera.get_global_transform_interpolated().origin
+	var velocity := Vector3.ZERO
+	if delta > 0.0 and _rain_last_eye.distance_squared_to(anchor) < 64.0:
+		velocity = ((anchor - _rain_last_eye) / delta).limit_length(95.0)
+	_rain_last_eye = anchor
+	_rain_eye_motion = _rain_eye_motion.lerp(velocity, 1.0 - exp(-delta * 9.0))
+	_rain.material_override.set_shader_parameter("eye_motion", _rain_eye_motion)
+	_show_particles(_rain, anchor, _storm.x)
+	_show_particles(_snow, anchor, _storm.y)
+	if not _particles_warmed and not RenderingServer.frame_post_draw.is_connected(_finish_particle_warmup):
+		RenderingServer.frame_post_draw.connect(_finish_particle_warmup, CONNECT_ONE_SHOT)
+
+func _finish_particle_warmup() -> void:
+	_particles_warmed = true
+
+func _make_particles(is_snow: bool, count: int) -> MultiMeshInstance3D:
+	var flakes := MultiMeshInstance3D.new()
+	flakes.name = "SnowFlakes" if is_snow else "RainStreaks"
+	flakes.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	flakes.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	flakes.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	var multimesh := MultiMesh.new()
+	multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	multimesh.use_custom_data = true
+	multimesh.mesh = QuadMesh.new()
+	multimesh.instance_count = count
+	multimesh.custom_aabb = AABB(-FALLOUT_SIZE * 0.5 - Vector3.ONE, FALLOUT_SIZE + Vector3.ONE * 2.0)
+	var random := RandomNumberGenerator.new()
+	random.seed = 315969 if is_snow else 271787
+	for index in count:
+		multimesh.set_instance_transform(index, Transform3D.IDENTITY)
+		multimesh.set_instance_custom_data(index, Color(random.randf(), random.randf(),
+			random.randf(), random.randf()))
+	flakes.multimesh = multimesh
+	var material := ShaderMaterial.new()
+	material.shader = Precipitation
+	material.set_shader_parameter("snow", is_snow)
+	material.set_shader_parameter("intensity", 0.0)
+	material.set_shader_parameter("fall_volume", FALLOUT_SIZE)
+	flakes.material_override = material
+	flakes.hide()
+	add_child(flakes)
+	flakes.top_level = true
+	return flakes
+
+func _show_particles(particles: MultiMeshInstance3D, anchor: Vector3, intensity: float) -> void:
+	particles.visible = not _particles_warmed or intensity > 0.0
+	if particles.visible:
+		particles.global_position = anchor
+		particles.material_override.set_shader_parameter("intensity", intensity)
+		particles.material_override.set_shader_parameter("weather_time", _weather_time)
+
+func refresh_daylight() -> void:
+	for property: StringName in [&"light_energy", &"light_color", &"ambient_light_energy",
+			&"fog_light_color", &"fog_density"]:
+		_last_lighting.erase(property)
+	if _storm != Vector2.ZERO or _lit_by_weather:
+		_apply_atmosphere(_storm)
+
+func _base_property(target: Object, property: StringName) -> Variant:
+	var current: Variant = target.get(property)
+	if not _last_lighting.has(property) or current != _last_lighting[property]:
+		_lighting_base[property] = current
+	return _lighting_base[property]
+
+func _write_property(target: Object, property: StringName, value: Variant) -> void:
+	if target.get(property) != value:
+		target.set(property, value)
+	_last_lighting[property] = target.get(property)
+
+func _apply_atmosphere(storm: Vector2) -> void:
+	_last_storm = storm
+	var cover := clampf(storm.x + storm.y, 0.0, 1.0)
+	# Light rain arrives under a cloud bank before the road is fully wet.
+	var rain_clouds := 1.0 - pow(1.0 - storm.x, 2.7)
+	var cold := Color("#8d9ca7").lerp(Color("#b9c8d5"), storm.y)
+	if _environment != null:
+		# Updating the sky also refreshes its radiance map. Quantize the visual
+		# transition so steady weather only writes the uniform once.
+		var sky_material := _environment.sky.sky_material as ShaderMaterial if _environment.sky != null else null
+		var next_cover := snappedf(lerpf(rain_clouds * .96, .76, storm.y), .010)
+		if sky_material != null and sky_material.shader == DaylightSky and next_cover != _sky_cover:
+			sky_material.set_shader_parameter("overcast", next_cover)
+			_sky_cover = next_cover
+		var fog: Color = _base_property(_environment, &"fog_light_color")
+		var lightness := clampf(fog.get_luminance() / 0.76, 0.10, 1.0)
+		var storm_fog := Color(cold.r * lightness, cold.g * lightness, cold.b * lightness, fog.a)
+		var density: float = _base_property(_environment, &"fog_density")
+		var sky_fog: float = _base_property(_environment, &"fog_sky_affect")
+		var sky_energy: float = _base_property(_environment, &"background_energy_multiplier")
+		var ambient: float = _base_property(_environment, &"ambient_light_energy")
+		var fog_enabled: bool = _base_property(_environment, &"fog_enabled")
+		_write_property(_environment, &"fog_enabled", fog_enabled or cover > 0.0)
+		_write_property(_environment, &"fog_density", density + rain_clouds * 0.00070 + storm.y * 0.00169)
+		_write_property(_environment, &"fog_sky_affect", lerpf(sky_fog, 0.39, storm.x * .47 + storm.y * .82))
+		_write_property(_environment, &"fog_light_color", fog.lerp(storm_fog, cover * 0.58))
+		_write_property(_environment, &"background_energy_multiplier", sky_energy * (1.0 - 0.16 * storm.x - 0.09 * storm.y))
+		_write_property(_environment, &"ambient_light_energy", ambient * (1.0 - 0.052 * storm.x))
+	if is_instance_valid(_sun):
+		var energy: float = _base_property(_sun, &"light_energy")
+		var tint: Color = _base_property(_sun, &"light_color")
+		_write_property(_sun, &"light_energy", energy * (1.0 - lerpf(.83 * rain_clouds, .56, storm.y)))
+		_write_property(_sun, &"light_color", tint.lerp(cold, cover * 0.44))
+	_lit_by_weather = cover > 0.0
+
+func _exit_tree() -> void:
+	if _lit_by_weather:
+		_apply_atmosphere(Vector2.ZERO)
+	_clear_mist()
+	if _world_surfaces != null:
+		_world_surfaces.restore()

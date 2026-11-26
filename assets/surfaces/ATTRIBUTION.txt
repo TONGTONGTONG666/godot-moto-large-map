@@ -1,0 +1,7 @@
+Poly Haven CC0 assets, https://polyhaven.com/license
+https://polyhaven.com/a/asphalt_02
+https://polyhaven.com/a/brown_mud_rocks_01
+https://polyhaven.com/a/aerial_rocks_02
+https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky
+https://polyhaven.com/a/kloofendal_overcast_puresky (Greg Zaal, 2K HDR, SHA-256 312b1b04b7f10057a4f1418abc59d1166c8933cc93fc72051502edaf8d6b2fcd)
+Used as 2K PBR textures and HDR environment. No redistribution restrictions under CC0.

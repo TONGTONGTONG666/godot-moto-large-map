@@ -1,0 +1,111 @@
+{
+  "asset": "cape_hillside_cottage.glb",
+  "root": "CapeHillsideCottage",
+  "units": "Godot local XYZ in meters, +Y up, front faces +Z",
+  "main_wall_bounds_xyz": {
+    "min": [
+      -3.22,
+      0.0,
+      -2.44
+    ],
+    "max": [
+      3.22,
+      4.62,
+      2.44
+    ]
+  },
+  "render_bounds_xyz_m": {
+    "min": [
+      -3.576,
+      0.0,
+      -2.8855
+    ],
+    "max": [
+      3.576,
+      6.533,
+      3.481
+    ]
+  },
+  "render_surfaces": 5,
+  "triangles": 52929,
+  "embedded_images": 4,
+  "glb_bytes": 10448300,
+  "mesh_nodes": [
+    "Cape_Emissive_Lantern",
+    "Cape_Emissive_Room",
+    "Cape_Glass",
+    "Cape_Limewash",
+    "Cape_Weathered_Atlas"
+  ],
+  "materials": [
+    "Cape_Emissive_Lantern",
+    "Cape_Emissive_Room",
+    "Cape_Glass",
+    "Cape_Limewash",
+    "Cape_Weathered_Atlas"
+  ],
+  "fixture_markers": [
+    {
+      "name": "FX_Cottage_Stoop",
+      "position_xyz": [
+        -0.922,
+        2.139,
+        2.72
+      ]
+    },
+    {
+      "name": "FX_Cottage_Interior",
+      "position_xyz": [
+        1.1,
+        1.82,
+        1.46
+      ]
+    }
+  ],
+  "box_colliders": [
+    {
+      "name": "COL_Building",
+      "center_xyz": [
+        0,
+        2.31,
+        0
+      ],
+      "size_xyz": [
+        6.44,
+        4.62,
+        4.88
+      ]
+    },
+    {
+      "name": "COL_Stoop",
+      "center_xyz": [
+        -1.92,
+        0.143,
+        2.79
+      ],
+      "size_xyz": [
+        1.96,
+        0.286,
+        0.7
+      ]
+    },
+    {
+      "name": "COL_Step",
+      "center_xyz": [
+        -1.92,
+        0.07,
+        3.244
+      ],
+      "size_xyz": [
+        1.98,
+        0.14,
+        0.356
+      ]
+    }
+  ],
+  "collision_note": "Each size is the full BoxShape3D size. The building collider closes the interior for roadside use.",
+  "texture_sources": [
+    "Poly Haven aerial_rocks_02 color and normal, assets/surfaces/ATTRIBUTION.txt (CC0)",
+    "Poly Haven modular_urban_apartments_facade plaster color and normal, assets/scenery/modular_urban_apartments_facade/SOURCE.txt (CC0)"
+  ]
+}

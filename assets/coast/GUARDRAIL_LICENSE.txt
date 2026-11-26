@@ -1,0 +1,3 @@
+Guardrail, original model by Innerscene. CC0-1.0.
+https://www.innerscene.com/tools/library/3d-parts/guardrail-4b2b2ff5
+Downloaded 2026-11-18. Runtime version is instanced along the road.

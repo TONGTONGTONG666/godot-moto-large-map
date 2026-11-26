@@ -1,0 +1,18 @@
+[gd_resource type="ShaderMaterial" load_steps=7 format=3]
+
+[ext_resource type="Shader" path="res://assets/cape_showcase/road/cape_paving.gdshader" id="1"]
+[ext_resource type="Texture2D" path="res://assets/surfaces/brown_mud_rocks_01_color.jpg" id="2"]
+[ext_resource type="Texture2D" path="res://assets/surfaces/brown_mud_rocks_01_normal.jpg" id="3"]
+[ext_resource type="Texture2D" path="res://assets/coast/ground0_albedo.png" id="4"]
+[ext_resource type="Texture2D" path="res://assets/surfaces/brown_mud_rocks_01_roughness.jpg" id="5"]
+[ext_resource type="Texture2D" path="res://assets/coast/ground0_normal.png" id="6"]
+
+[resource]
+resource_name = "Cape gravel shoulder"
+shader = ExtResource("1")
+shader_parameter/surface_kind = 1
+shader_parameter/gravel_albedo = ExtResource("2")
+shader_parameter/gravel_normal = ExtResource("3")
+shader_parameter/verge_albedo = ExtResource("4")
+shader_parameter/gravel_roughness = ExtResource("5")
+shader_parameter/verge_normal = ExtResource("6")

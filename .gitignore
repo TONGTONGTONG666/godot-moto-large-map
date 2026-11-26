@@ -1,0 +1,10 @@
+.godot/
+.runtime/
+recordings/
+*.tmp
+*.blend1
+assets/models/blender_source/
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
