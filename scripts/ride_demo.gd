@@ -29,6 +29,8 @@ const Economy = preload("res://scripts/ride_economy.gd")
 const PassengerJobs = preload("res://scripts/ride_passenger_jobs.gd")
 const Weather = preload("res://scripts/ride_weather.gd")
 const WeatherClock = preload("res://scripts/ride_weather_clock.gd")
+const CinemaGrade = preload("res://scripts/ride_cinema_grade.gd")
+const Preferences = preload("res://scripts/ride_preferences.gd")
 const CAPE_SAMPLE_STATION := 52.0
 const CAPE_WET_STATION := 115.0
 const CAPE_NIGHT_STATION := 63.0
@@ -103,6 +105,8 @@ var _receipt_seconds := 0.0
 var _workshop_hint := ""
 var weather := Weather.new()
 var weather_clock := WeatherClock.new()
+var cinema_grade := CinemaGrade.new()
+var preferences_path := Preferences.PATH
 var traffic_limit := 0
 var traffic_light := ""
 var _traffic_scan := 0.0
@@ -204,6 +208,7 @@ func _ready() -> void:
 		tire_tracks = TireTracks.new()
 		add_child(tire_tracks)
 	weather_clock.setup(world, weather, bike, Mirrors.BIKE_LAYER)
+	cinema_grade.setup(self)
 	weather_clock.running = not testing
 	for arg: String in args:
 		if arg.begins_with("--weather="):
@@ -242,6 +247,7 @@ func _ready() -> void:
 	hud.add_action("View / M 地图", open_atlas)
 	hud.add_action("B / Tab 车库", open_garage)
 	hud.add_action("F6 城区", visit_city)
+	hud.add_action("F7 风格", cycle_cinema_style)
 	hud.add_action("Y / V 视角", toggle_camera)
 	hud.add_action("X / R 复位", reset_bike)
 	mute_button = hud.add_action("F10 声音：开", toggle_sound)
@@ -289,15 +295,14 @@ func _ready() -> void:
 	_update_camera(1.0, true)
 
 func _load_calibration() -> void:
-	var file: FileAccess = FileAccess.open("res://.runtime/preferences.json", FileAccess.READ)
-	if file == null:
-		return
-	var saved: Variant = JSON.parse_string(file.get_as_text())
-	if saved is Dictionary:
-		model.steer_deadzone = clampf(float(saved.get("steer_deadzone", 0.08)), 0.0, 0.3)
-		model.rear_deadzone = clampf(float(saved.get("rear_deadzone", 0.15)), 0.0, 0.35)
-		if saved.get("centers", []).size() == 6:
-			model.centers.assign(saved.centers)
+	var saved := Preferences.read(preferences_path)
+	var style := cinema_grade.resolve(saved.get("cinema_style", "imax"))
+	cinema_grade.select(maxi(0, style))
+	weather_clock.set_cinema_bias(CinemaGrade.LIGHTING[cinema_grade.index])
+	model.steer_deadzone = clampf(float(saved.get("steer_deadzone", 0.08)), 0.0, 0.3)
+	model.rear_deadzone = clampf(float(saved.get("rear_deadzone", 0.15)), 0.0, 0.35)
+	if saved.get("centers", []).size() == 6:
+		model.centers.assign(saved.centers)
 
 func _refresh_controller() -> void:
 	if testing:
@@ -333,7 +338,11 @@ func _input(event: InputEvent) -> void:
 		var key: Key = event.physical_keycode if event.physical_keycode != KEY_NONE else event.keycode
 		keys[key] = event.pressed
 		if event.pressed and not event.echo:
-			var action: String = {KEY_E: "up", KEY_Q: "down", KEY_V: "camera", KEY_R: "reset", KEY_ESCAPE: "pause", KEY_M: "atlas", KEY_F10: "sound", KEY_TAB: "garage", KEY_F9: "ghost", KEY_F8: "retry", KEY_F7: "mirrors", KEY_F6: "city", KEY_F5: "event", KEY_F4: "next_event", KEY_F2: "weather"}.get(key, "")
+			if key == KEY_F7:
+				cycle_cinema_style(-1 if event.shift_pressed else 1)
+				get_viewport().set_input_as_handled()
+				return
+			var action: String = {KEY_E: "up", KEY_Q: "down", KEY_V: "camera", KEY_R: "reset", KEY_ESCAPE: "pause", KEY_M: "atlas", KEY_F10: "sound", KEY_TAB: "garage", KEY_F9: "ghost", KEY_F8: "retry", KEY_F3: "mirrors", KEY_F6: "city", KEY_F5: "event", KEY_F4: "next_event", KEY_F2: "weather"}.get(key, "")
 			if key == KEY_F4 and event.shift_pressed:
 				action = "prev_event"
 			if not action.is_empty():
@@ -688,6 +697,8 @@ func _physics_process(delta: float) -> void:
 func _process(delta: float) -> void:
 	if _can_ride():
 		weather_clock.step(delta)
+	if DisplayServer.get_name() != "headless" and not _overlay_active and cinema_grade.index != CinemaGrade.CLEAN:
+		cinema_grade.step(camera, weather_clock.night_level, weather_clock.cloud_cover(), weather_clock.sun_direction())
 	var brake_target := float(_brake_lamp_pressed)
 	_brake_lamp = move_toward(_brake_lamp, brake_target, delta * (27.0 if _brake_lamp_pressed else 11.0))
 	_update_bike_lamps(delta)
@@ -1049,6 +1060,22 @@ func cycle_weather() -> void:
 	atlas.queue_redraw()
 	_notify("天气 · "+weather_clock.label())
 
+func set_cinema_style(id_or_index: Variant) -> bool:
+	var style := cinema_grade.resolve(id_or_index)
+	if style < 0:
+		return false
+	if style != cinema_grade.index:
+		cinema_grade.select(style, _overlay_active)
+		weather_clock.set_cinema_bias(CinemaGrade.LIGHTING[style])
+		var error := Preferences.update({"cinema_style": CinemaGrade.IDS[style]}, preferences_path)
+		if error != OK:
+			push_warning("电影风格偏好写入失败 · %s" % error_string(error))
+	_notify("电影风格 · " + CinemaGrade.NAMES[style])
+	return true
+
+func cycle_cinema_style(direction := 1) -> void:
+	set_cinema_style(posmod(cinema_grade.index + direction, CinemaGrade.NAMES.size()))
+
 func _can_ride() -> bool:
 	return not paused and not _overlay_active and (testing or get_window().has_focus())
 
@@ -1115,6 +1142,7 @@ func _setup_values(spec: Dictionary) -> Vector3:
 
 func _set_overlay(open: bool) -> void:
 	_overlay_active = open
+	cinema_grade.set_overlay(open)
 	hud.visible = not open
 	get_viewport().disable_3d = open
 	queued.clear()

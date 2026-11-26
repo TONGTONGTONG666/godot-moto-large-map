@@ -119,10 +119,13 @@ func _ready() -> void:
 	font = SystemFont.new()
 	font.font_names = PackedStringArray(["Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC"])
 	buttons = HBoxContainer.new()
-	buttons.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	buttons.position = Vector2(-813.0, 24.0)
-	buttons.add_theme_constant_override("separation", 8)
 	add_child(buttons)
+	buttons.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	buttons.offset_right = -24
+	buttons.offset_left = -24
+	buttons.offset_top = 24
+	buttons.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	buttons.add_theme_constant_override("separation", 6)
 
 func add_action(text: String, action: Callable, row: HBoxContainer = null) -> Button:
 	var button: Button = Button.new()
@@ -133,8 +136,8 @@ func add_action(text: String, action: Callable, row: HBoxContainer = null) -> Bu
 	var style: StyleBoxFlat = StyleBoxFlat.new()
 	style.bg_color = Color(0.035, 0.075, 0.09, 0.85)
 	style.set_corner_radius_all(6)
-	style.content_margin_left = 14
-	style.content_margin_right = 14
+	style.content_margin_left = 10 if row == null else 14
+	style.content_margin_right = style.content_margin_left
 	style.content_margin_top = 10
 	style.content_margin_bottom = 10
 	button.add_theme_stylebox_override("normal", style)

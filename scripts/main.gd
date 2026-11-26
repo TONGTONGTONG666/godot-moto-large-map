@@ -1168,10 +1168,13 @@ func _load_preferences() -> void:
 func _save_preferences() -> void:
 	if testing:
 		return
-	var file: FileAccess = FileAccess.open(root_path.path_join(".runtime/preferences.json"), FileAccess.WRITE)
-	if file:
-		file.store_string(JSON.stringify({"assist_enabled": model.assist_enabled, "manual_layout": manual_layout if model.assist_enabled else model.layout, "layout_id": model.layout, "steer_deadzone": model.steer_deadzone, "rear_deadzone": model.rear_deadzone, "rear_enabled": model.rear_enabled, "require_clutch": model.require_clutch, "feedback_enabled": feedback_enabled, "feedback_gain": feedback_gain, "shift_sound_enabled": sound_check.button_pressed}))
-		file.close()
+	var error := preload("res://scripts/ride_preferences.gd").update({
+		"assist_enabled": model.assist_enabled, "manual_layout": manual_layout if model.assist_enabled else model.layout,
+		"layout_id": model.layout, "steer_deadzone": model.steer_deadzone, "rear_deadzone": model.rear_deadzone,
+		"rear_enabled": model.rear_enabled, "require_clutch": model.require_clutch, "feedback_enabled": feedback_enabled,
+		"feedback_gain": feedback_gain, "shift_sound_enabled": sound_check.button_pressed})
+	if error != OK:
+		push_warning("设置写入失败 · %s" % error_string(error))
 
 func _capture_viewport() -> void:
 	await RenderingServer.frame_post_draw

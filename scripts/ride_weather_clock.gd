@@ -35,6 +35,7 @@ var _sky: ShaderMaterial
 var _sky_phase := Vector2(-1.0, -1.0)
 var _environment: Environment
 var _sun: DirectionalLight3D
+var _cinema_bias := Vector3.ZERO
 
 func setup(world: Node3D, weather: Weather, bike: Node3D, bike_layer: int = 0) -> void:
 	_world = world
@@ -149,6 +150,17 @@ func label() -> String:
 func clock_text() -> String:
 	return "%02d:%02d" % [floori(hour), floori(hour * 60.0) % 60]
 
+func sun_direction() -> Vector3:
+	return _sun.global_basis.z if is_instance_valid(_sun) else Vector3.ZERO
+
+func cloud_cover() -> float:
+	return maxf(_weather.rainfall, _weather.surface_state.y)
+
+func set_cinema_bias(bias: Vector3) -> void:
+	_cinema_bias = bias
+	if is_instance_valid(_world):
+		set_hour(hour)
+
 func _harbor_blend() -> float:
 	if not is_instance_valid(_bike):
 		return 0.0
@@ -179,13 +191,14 @@ func _light_day(solar: float, harbor: float) -> void:
 	var day := smoothstep(-.25, .62, solar)
 	var horizon := smoothstep(-.21, .07, solar)*(1.0-smoothstep(.18, .63, solar))
 	var low_day := day * (1.0 - smoothstep(.48, .94, solar))
+	var tint := Color(1.0 + _cinema_bias.z, 1.0, 1.0 - _cinema_bias.z)
 	if is_instance_valid(_sun):
 		var since_dawn := fposmod(hour - 6.0,HOURS_PER_DAY)
 		var azimuth := -232.2 + minf(since_dawn, 12.0) * 9.7 + maxf(0.0, since_dawn - 12.0) * 20.3
 		var pitch := -3.0 - maxf(0.0, solar) * 53.0 - maxf(0.0, -solar) * 21.0
 		_sun.rotation_degrees = Vector3(pitch, azimuth, 0.0)
 		var daylight_key := Color("#fff4e5").lerp(Color("#ffe3bb"), low_day)
-		_sun.light_color = Color("#a3bfce").lerp(daylight_key, day).lerp(Color("#ffc387"), horizon * .91)
+		_sun.light_color = Color("#a3bfce").lerp(daylight_key, day).lerp(Color("#ffc387"), horizon * .91) * tint
 		_sun.light_energy = lerpf(.18, lerpf(1.47, 1.57, harbor), day) + horizon * .25
 	if _environment != null:
 		var daylight_fill := lerpf(.44, .41, harbor)
@@ -193,12 +206,12 @@ func _light_day(solar: float, harbor: float) -> void:
 		_environment.adjustment_enabled = DisplayServer.get_name() != "headless"
 		_environment.adjustment_contrast = lerpf(1.015, 1.045 + .015 * harbor, day)
 		_environment.adjustment_saturation = lerpf(.97, 1.035, day) + horizon * .018
-		_environment.adjustment_brightness = lerpf(1.018, 1.0, day)
+		_environment.adjustment_brightness = lerpf(1.018, 1.0, day) + _cinema_bias.x
 		if _environment.glow_enabled:
 			_environment.glow_hdr_threshold = lerpf(1.48, .92, night_level)
-			_environment.glow_intensity = lerpf(.10, .16, night_level)
+			_environment.glow_intensity = lerpf(.10, .16, night_level) + _cinema_bias.y
 		var night_fog := Color("#203a48").lerp(Color("#294751"), harbor)
-		_environment.fog_light_color = night_fog.lerp(Color("#adc4d1"), day).lerp(Color("#dfb495"), horizon * .83)
+		_environment.fog_light_color = night_fog.lerp(Color("#adc4d1"), day).lerp(Color("#dfb495"), horizon * .83) * tint
 		_environment.fog_density = lerpf(.00072, lerpf(.00040, .00048, harbor), day) + horizon * .00020
 	if _sky != null:
 		if day != _sky_phase.x:
