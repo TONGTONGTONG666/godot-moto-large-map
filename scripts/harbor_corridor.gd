@@ -279,7 +279,9 @@ func _cape_cottages(path: Network.Path, half: float) -> void:
 		cottage.rotation.y = atan2(toward.x, toward.z) + deg_to_rad(site.z)
 		add_child(cottage)
 		_frontage.reserve_lot(Rect2(Vector2(cottage.position.x, cottage.position.z), Vector2.ZERO).grow(5.8))
-		_finish_cape_architecture(cottage)
+		_frontage.cottage_footing(cottage.transform, 6.44, 4.88, -.10)
+		var plaster := Color("#baaa90") if site.z > 0.0 else Color("#b3a18a")
+		_finish_cape_architecture(cottage, _masonry(plaster, PLASTER, .71, .64, .76))
 		var entry := cottage.transform * Vector3(-1.65, 2.10, 2.68)
 		var stoop := OmniLight3D.new()
 		stoop.position = entry
@@ -301,14 +303,16 @@ func _cape_cottages(path: Network.Path, half: float) -> void:
 			collision.shape = shape
 			collider.add_child(collision)
 
-func _finish_cape_architecture(building: Node3D) -> void:
+func _finish_cape_architecture(building: Node3D, plaster: ShaderMaterial = null) -> void:
 	for mesh: MeshInstance3D in building.find_children("*", "MeshInstance3D", true, false):
 		mesh.visibility_range_end = 450.0
 		for surface: int in mesh.mesh.get_surface_count():
 			var material := mesh.get_active_material(surface) as StandardMaterial3D
 			if material == null:
 				continue
-			if material.resource_name in ["Cape_Limewash", "Cape_Weathered_Atlas"]:
+			if plaster != null and material.resource_name == "Cape_Limewash":
+				mesh.set_surface_override_material(surface, plaster)
+			elif material.resource_name in ["Cape_Limewash", "Cape_Weathered_Atlas"]:
 				# Imported linear vertex colors carry the clay, timber, painted
 				# shutters, and masonry tints. The maps supply their surface grain.
 				if not _cape_finishes.has(material):

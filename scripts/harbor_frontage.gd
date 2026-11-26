@@ -140,24 +140,32 @@ func build_cape_hamlet(plots: Array[Vector2]) -> void:
 		var eave := _rng.randf_range(3.2, 5.1)
 		var pitch := _rng.randf_range(.48, .57)
 		var ridge := tan(pitch) * depth * .5
-		var base := Color("#a69e89").lerp(Color("#cec5b2"), _rng.randf_range(0.05, .84))
+		var base := Color("#968571").lerp(Color("#c4b399"), _rng.randf_range(0.05, .84))
 		var haze := smoothstep(114.0, 231.0, -at.y)
 		base = base.lerp(Color("#99a8af"), .12 + haze * .22)
 		var roof := Color("#635146").lerp(Color("#a5684e"), _rng.randf())
-		_part(PLASTER, frame, Vector3(0, (eave - 2.2) * .5, 0), Vector3(width, eave + 2.2, depth), base)
+		cottage_footing(frame, width, depth, .48)
+		_part(PLASTER, frame, Vector3(0, eave * .5, 0), Vector3(width, eave, depth), base)
 		_part(GABLE, frame, Vector3(0, eave, 0), Vector3(width, ridge, depth), base.darkened(.07))
 		for face: float in [-1.0, 1.0]:
 			var plane := frame.translated_local(Vector3(0, eave + ridge * .50, face * depth * .25))
 			plane.basis *= Basis(Vector3.RIGHT, face * pitch)
 			_part(SLATE, plane, Vector3.ZERO, Vector3(width + .56, .15, depth * .5 / cos(pitch) + .38), roof)
+			_part(WOOD, frame, Vector3(0, eave - .13, face * (depth * .5 + .10)),
+				Vector3(width + .48, .20, .24), Color("#524a40"))
 		_part(STONE, frame, Vector3(-width * .26, eave + ridge - .1, 0), Vector3(.57, 1.54, .63),
 			base.darkened(.34))
 		for aperture: float in [-.26, .26]:
+			var window := Vector3(width * aperture, eave - 1.13, depth * .5)
+			_part(WOOD, frame, window, Vector3(1.08, 1.23, .11), Color("#685b4c"))
+			for edge: float in [-1.0, 1.0]:
+				_part(WOOD, frame, window + Vector3(edge * .64, 0, .075),
+					Vector3(.21, 1.12, .12), Color("#53645f"))
 			var pane := Color("#777665")
 			pane.a = .5 if index % 3 == 0 and aperture < 0.0 else 1.0
-			_part(GLASS, frame, Vector3(width * aperture, eave - 1.13, depth * .5 + .02),
+			_part(GLASS, frame, window + Vector3(0, 0, .065),
 				Vector3(.90, 1.05, .04), pane)
-			_part(STEEL, frame, Vector3(width * aperture, eave - 1.13, depth * .5 + .046),
+			_part(STEEL, frame, window + Vector3(0, 0, .099),
 				Vector3(.036, .92, .036), Color("#534b42"))
 		for wall: float in [-1.0, 1.0]:
 			var pane := Color("#686a61")
@@ -173,6 +181,26 @@ func build_cape_hamlet(plots: Array[Vector2]) -> void:
 		add_child(body)
 		_collider(body, frame, Vector3(0, (eave - 2.2) * .5, 0), Vector3(width, eave + 2.2, depth))
 		_safe_lots.append(Rect2(at, Vector2.ZERO).grow(width * .62))
+
+func cottage_footing(frame: Transform3D, width: float, depth: float, top: float) -> void:
+	# 沿墙脚分段采样，水平压顶下的石块随坡埋入土中。
+	for face: int in 4:
+		var wall := frame * Transform3D(Basis(Vector3.UP, face * PI * .5), Vector3.ZERO)
+		var span := width + .58 if face % 2 == 0 else depth
+		var offset := (depth if face % 2 == 0 else width) * .5 + .14
+		var count := ceili(span / 1.6)
+		var length := span / count
+		for index: int in count:
+			var center := Vector3((index + .5) * length - span * .5, 0, offset)
+			var bottom := top - .22
+			for sample: float in [-.5, 0.0, .5]:
+				var toe := wall * (center + Vector3(sample * length, 0, .16))
+				bottom = minf(bottom, _world.height_at(toe.x, toe.z) - frame.origin.y - .22)
+			var tint := Color("#786e5f").lerp(Color("#978a74"), ((index + face * 2) % 5) * .18)
+			_part(STONE, wall, center + Vector3.UP * ((top + bottom) * .5),
+				Vector3(length - .014, top - bottom, .34), tint)
+		_part(STONE, wall, Vector3(0, top + .045, offset), Vector3(span, .09, .38),
+			Color("#9b8e78"))
 
 func build_avenue(path: Network.Path, half: float) -> void:
 	var cafe := _facing_road(path,31.0,1.0,half+6.55)

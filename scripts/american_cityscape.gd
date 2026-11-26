@@ -345,6 +345,37 @@ func _terminal(block: Block, site: Dictionary, style: String, palette: Dictionar
 	_place(block, true, BOX, block.sign_at + Vector3(0, 0, .14), Vector3(7.3, .82, .23), DARK)
 	for x: float in [-3.1, 3.1]:
 		_place(block, true, BOX, block.sign_at + Vector3(x, -.95, .14), Vector3(.11, 2.1, .11), STEEL)
+	if site.job_kind in ["depot", "market"]:
+		_passenger_forecourt(block, site, palette, front.y - (13.5 if site.job_kind == "depot" else 12.0))
+
+func _passenger_forecourt(block: Block, site: Dictionary, palette: Dictionary, face: float) -> void:
+	var bay := Transform3D(Basis(Vector3.UP, site.yaw), Vector3(site.at) - block.origin)
+	var paint := Color("#b9dcd0")
+	var teal := Color("#42c8b9")
+	for side: float in [-1.0, 1.0]:
+		# 永久漆线位于任务青色角标外侧，前端中央留开口。
+		_sidewalk_piece(BOX, Vector3(side * 1.69, .077, 0), Vector3(.10, .008, 5.48), paint, block, bay)
+		_sidewalk_piece(BOX, Vector3(side * 1.39, .077, 2.71), Vector3(.52, .008, .10), paint, block, bay)
+		var post := bay * Vector3(side * 5.35, 0, 3.0)
+		post = _base(block, Vector2(post.x, post.z))
+		if _lot_clear(block, post, .21):
+			_place(block, true, ROUND, post + Vector3.UP * .31, Vector3(.26, .62, .26), DARK)
+			_place(block, true, ROUND, post + Vector3.UP * .52, Vector3(.27, .085, .27), teal)
+		var bed := _base(block, Vector2(side * 20.2, face - 1.95))
+		if _lot_clear(block, bed, 1.58):
+			var stone := Color(STREET_FINISHES[block.style].base)
+			_place(block, true, RUBBLE, bed + Vector3.UP * .22, Vector3(2.88, .44, .98), stone)
+			_place(block, true, BOX, bed + Vector3.UP * .45, Vector3(2.95, .10, 1.04), stone.lightened(.13))
+			_place(block, true, "scrub", bed + Vector3.UP * .47, Vector3(2.62, .70, .90),
+				Color.WHITE.lerp(Color(palette.leaf), .38))
+	_sidewalk_piece(BOX, Vector3(0, .077, -2.71), Vector3(3.28, .008, .10), paint, block, bay)
+	var pole := bay.translated_local(Vector3(6.1, 0, -.65))
+	pole.origin = _base(block, Vector2(pole.origin.x, pole.origin.z))
+	if _lot_clear(block, pole.origin, .65):
+		preload("res://scripts/sidewalk_furniture.gd").passenger_sign(_sidewalk_piece.bind(block, pole))
+	var hood := block.sign_at + Vector3(0, .52, -.11)
+	_place(block, true, BOX, hood, Vector3(7.5, .12, .54), DARK)
+	_place(block, true, OPAL, hood + Vector3(0, -.08, -.18), Vector3(6.92, .06, .09), Color("#dfb780"))
 
 func _landmark(block: Block, at: Vector2, style: String, palette: Dictionary) -> void:
 	var base := _base(block, at)

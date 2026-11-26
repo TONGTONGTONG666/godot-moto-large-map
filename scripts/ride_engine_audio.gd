@@ -3,6 +3,8 @@ extends AudioStreamPlayer
 const IDLE_RPM := 1400.0
 const MODEL_REFERENCE_RPM := 3200.0
 const PULSE_REFERENCE_RPM := 3000.0
+const BURBLE_PITCH := {"single": .78, "twin": .91, "triple": 1.08, "four": 1.22}
+const BURBLE_COUNT := {"single": 1, "twin": 2, "triple": 3, "four": 2}
 const PULSE_PHASES := {"single": [0.0], "twin": [0.0, .375], "triple": [0.0, 1.0 / 3.0, 2.0 / 3.0],
 	"four": [0.0, .25, .50, .75]}
 const MODEL_TUNING := {
@@ -22,10 +24,30 @@ var _pulse_loops: Dictionary = {}
 var _mix_rpm: float = IDLE_RPM
 var _mix_load: float = 0.0
 var _suspended: bool = false
+var _family := "twin"
+var _shift: AudioStreamPlayer
+var _exhaust: AudioStreamPlayer
+var _shift_up: AudioStreamWAV
+var _shift_down: AudioStreamWAV
+var _shift_neutral: AudioStreamWAV
+var _recent_throttle := 0.0
+var _pops_left := 0
+var _pop_delay := 0.0
+var _cooldown := 0.0
+var _pop_gain := -22.0
+var _variation := RandomNumberGenerator.new()
 
 func _ready() -> void:
 	high = AudioStreamPlayer.new()
 	add_child(high)
+	_shift = AudioStreamPlayer.new()
+	_exhaust = AudioStreamPlayer.new()
+	add_child(_shift)
+	add_child(_exhaust)
+	_shift_up = _transient(133.0, 68.0, .095, true)
+	_shift_down = _transient(93.0, 182.0, .14, true)
+	_shift_neutral = _transient(84.0, 68.0, .055, true)
+	_exhaust.stream = _transient(104.0, 44.0, .13, false)
 	for family: String in ["twin", "four", "single"]:
 		_loops[family] = [
 			_loop_file("res://assets/audio/%s_idle.wav" % family),
@@ -60,6 +82,8 @@ func _model_loops(model_id: String) -> Array:
 
 func configure(profile: Dictionary) -> void:
 	var suspended := _suspended or stream_paused
+	reset_transients()
+	_family = profile.get("sound", "twin")
 	stop()
 	high.stop()
 	if _drive != null:
@@ -111,6 +135,8 @@ func configure(profile: Dictionary) -> void:
 	AudioServer.unlock()
 
 func set_suspended(suspended: bool) -> void:
+	if suspended and not _suspended:
+		reset_transients()
 	_suspended = suspended
 	if not _model.is_empty():
 		AudioServer.lock()
@@ -129,7 +155,79 @@ func _set_playback_paused(suspended: bool) -> void:
 static func loudness(rpm: float, load: float, limit: float) -> float:
 	return -25.0 + 11.0 * clampf((rpm - 1400.0) / (limit - 1400.0), 0.0, 1.0) + 5.0 * load
 
-func update_engine(rpm: float, throttle: float, delta: float) -> void:
+func play_shift(before: int, after: int, rpm: float) -> void:
+	if before == after or _suspended or stream_paused:
+		return
+	_pops_left = 0
+	_recent_throttle = 0.0
+	_cooldown = .4
+	_shift.stream = _shift_up if after > before else _shift_down
+	_shift.volume_db = -17.0
+	if mini(before, after) == 0:
+		_shift.stream = _shift_neutral
+		_shift.volume_db = -22.0
+	_shift.pitch_scale = lerpf(.92, 1.12, clampf(rpm / redline, 0.0, 1.0))
+	_shift.play()
+
+func reset_transients() -> void:
+	_shift.stop()
+	_exhaust.stop()
+	_pops_left = 0
+	_recent_throttle = 0.0
+	_cooldown = 0.0
+
+func _update_burble(rpm: float, throttle: float, delta: float) -> void:
+	_cooldown = maxf(0.0, _cooldown - delta)
+	# 保留短时油门峰值，使扳机快速回程和按键松开都能触发。
+	_recent_throttle = maxf(throttle, _recent_throttle - delta * 2.2)
+	if throttle <= .22 and _recent_throttle - throttle > .32 and rpm > redline * .52 and _cooldown <= 0.0:
+		_pops_left = _variation.randi_range(1, BURBLE_COUNT[_family])
+		_pop_gain = lerpf(-22.0, -16.5, smoothstep(.52, .95, rpm / redline))
+		_pop_delay = .035
+		_cooldown = 1.05
+		_recent_throttle = throttle
+	if throttle > .32:
+		_pops_left = 0
+	if _pops_left == 0:
+		return
+	_pop_delay -= delta
+	if _pop_delay <= 0.0:
+		_exhaust.pitch_scale = BURBLE_PITCH[_family] * _variation.randf_range(.94, 1.06)
+		_exhaust.volume_db = _pop_gain
+		_exhaust.play()
+		_pops_left -= 1
+		_pop_gain -= 2.7
+		_pop_delay = _variation.randf_range(.17, .23) / float(BURBLE_PITCH[_family])
+
+static func _transient(start_hz: float, end_hz: float, seconds: float, shift: bool) -> AudioStreamWAV:
+	const RATE := 16000
+	var noise := RandomNumberGenerator.new()
+	noise.seed = 651
+	var pcm := PackedByteArray()
+	var frames := roundi(RATE * seconds)
+	pcm.resize(frames * 2)
+	var phase := 0.0
+	var band := 0.0
+	for index: int in frames:
+		var time := float(index) / RATE
+		var progress := float(index) / (frames - 1)
+		phase += TAU / RATE * lerpf(start_hz, end_hz, smoothstep(0.0, .72, progress))
+		var grain := noise.randf_range(-1.0, 1.0)
+		band = lerpf(band, grain, .18)
+		var sample := (.47 * sin(phase) + .13 * sin(phase * 2.0) + .32 * band) * exp(-progress * 3.4)
+		if shift:
+			sample += (.36 * sin(time * TAU * 1630.0) + .24 * grain) * exp(-time * 188.0)
+		sample *= smoothstep(0.0, .002, time) * (1.0 - smoothstep(.74, 1.0, progress))
+		pcm.encode_s16(index * 2, roundi(clampf(sample, -1.0, 1.0) * 32767.0))
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = RATE
+	wav.data = pcm
+	return wav
+
+func update_engine(rpm: float, throttle: float, delta: float, rider_throttle: float = -1.0) -> void:
+	if not _suspended and not stream_paused:
+		_update_burble(rpm, throttle if rider_throttle < 0.0 else rider_throttle, delta)
 	if not _model.is_empty():
 		_update_model_mix(rpm, throttle, delta)
 		return
@@ -190,6 +288,7 @@ func _update_model_mix(rpm: float, throttle: float, delta: float) -> void:
 	AudioServer.unlock()
 
 func _exit_tree() -> void:
+	reset_transients()
 	stop()
 	stream = null
 	if high != null:

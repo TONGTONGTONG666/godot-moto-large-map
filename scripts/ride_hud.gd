@@ -8,6 +8,10 @@ const TownRoutes = preload("res://scripts/town_routes.gd")
 const Navigation = preload("res://scripts/ride_navigation.gd")
 const Weather = preload("res://scripts/ride_weather.gd")
 const NAV_COLOR := Color("#63dccb")
+const PASSENGER_FONT_SIZES := [16, 14, 13]
+const PASSENGER_PADDING := Vector2(18, 7)
+const PEDALS_WIDTH := 334.0
+const GAUGE_OFFSET := 280.0
 const LOCAL_MAP_FRAME := Rect2(-82,-74,164,147)
 const LOCAL_MAP_SCALE := .24
 const ATLAS_ORIGIN := Vector2(1944.0, -12.0)
@@ -42,6 +46,10 @@ var reward_claimed := false
 var traffic_limit := 0
 var traffic_light := ""
 var passenger_job: Dictionary = {}
+var _passenger_text := PackedStringArray()
+var _passenger_rows: Array[TextParagraph] = []
+var _passenger_size := Vector2.ZERO
+var _passenger_limit := -1.0
 var career_card: PackedStringArray = []
 var bonus_lost := false
 var _panel_finish := StyleBoxFlat.new()
@@ -285,11 +293,18 @@ func _draw() -> void:
 			_draw_tour(white, muted, accent)
 		else:
 			_draw_event(white, muted)
-	_draw_telemetry(Vector2(w,h),white,muted,accent)
+	var darkness := clampf(night_level, 0.0, 1.0) if night_level >= 0.0 else float(night)
+	_draw_telemetry(Vector2(w,h),white.lerp(Color("#e3eae7"), darkness),
+		muted.lerp(Color("#b8c7ca"), darkness),accent)
 	_draw_map(w,white,muted,accent)
 	_draw_road_status(w, h, white)
+	var passenger_frame := Rect2()
+	if not passenger_job.is_empty() and not stopped:
+		passenger_frame = _passenger_layout(w, h)
 	if not career_card.is_empty() and not stopped:
 		var corner := Vector2(24, h-237)
+		if Rect2(corner, Vector2(422, 83)).grow(8).intersects(passenger_frame) and passenger_frame.has_area():
+			corner.y = passenger_frame.position.y - 91
 		panel(Rect2(corner, Vector2(422, 83)))
 		var tint := Color("#ffb89a") if bonus_lost else Color("#85e6c8")
 		words(corner + Vector2(16, 23), career_card[0], 15, tint)
@@ -298,16 +313,38 @@ func _draw() -> void:
 	if passenger_job.is_empty():
 		_draw_town_prompts(w, h, white, muted)
 	elif not stopped:
-		panel(Rect2(w*.5-234, h-139, 468, 84))
-		draw_string(font,Vector2(w*.5-214,h-112),passenger_job.title,
-			HORIZONTAL_ALIGNMENT_LEFT,428,16,NAV_COLOR)
-		draw_string(font,Vector2(w*.5-214,h-88),passenger_job.hint,
-			HORIZONTAL_ALIGNMENT_LEFT,428,14,white)
-		words(Vector2(w*.5-214,h-66),passenger_job.get("detail",""),13,muted)
+		panel(passenger_frame)
+		var cursor := passenger_frame.position + PASSENGER_PADDING
+		for index in _passenger_rows.size():
+			var row := _passenger_rows[index]
+			row.draw(get_canvas_item(), cursor, [NAV_COLOR, white, muted][index])
+			cursor.y += ceilf(row.get_size().y) + 3.0
 	if stopped:
 		draw_rect(Rect2(Vector2.ZERO,size),Color(.01,.02,.03,.55))
 		words(Vector2(w*.5-120,h*.5-20),"骑行已暂停",30,white)
 		words(Vector2(w*.5-220,h*.5+20),"点击画面激活窗口，Start / Esc 继续",19,muted)
+
+func _passenger_layout(w: float, h: float) -> Rect2:
+	var left := 24.0 + maxf(PEDALS_WIDTH, _wallet_width()) + 12.0
+	var right := w - GAUGE_OFFSET - 12.0
+	var limit := maxf(1.0, floorf(right - left - 2.0 * PASSENGER_PADDING.x))
+	var texts := PackedStringArray([passenger_job.title, passenger_job.hint, passenger_job.get("detail", "")])
+	if texts != _passenger_text or limit != _passenger_limit:
+		_passenger_text = texts
+		_passenger_limit = limit
+		_passenger_rows.clear()
+		_passenger_size = Vector2(minf(284.0, limit), 0)
+		for index in texts.size():
+			var row := TextParagraph.new()
+			row.break_flags = TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE
+			row.add_string(texts[index], font, PASSENGER_FONT_SIZES[index])
+			row.width = minf(limit, ceilf(row.get_size().x) + 1.0)
+			_passenger_size.x = maxf(_passenger_size.x, row.width)
+			_passenger_size.y += ceilf(row.get_size().y)
+			_passenger_rows.append(row)
+		_passenger_size += 2.0 * PASSENGER_PADDING + Vector2(0, 3 * (texts.size() - 1))
+	var x := clampf(floorf((w - _passenger_size.x) * .5), left, right - _passenger_size.x)
+	return Rect2(Vector2(x, h - 48.0 - _passenger_size.y), _passenger_size)
 
 func _hide_tour_panel() -> bool:
 	return regional_map and ride_event != null and ride_event.is_tour() \
@@ -562,14 +599,16 @@ func _draw_weather(white: Color, muted: Color) -> void:
 	var label_width := font.get_string_size(condition, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
 	words(Vector2(312 + maxf(26.0, label_width + 8.0), 85), "自动" if weather_automatic else "固定", 12, muted)
 
+func _wallet_width() -> float:
+	return maxf(90.0, font.get_string_size(wallet_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x + 28.0)
+
 func _draw_road_status(w: float, h: float, white: Color) -> void:
 	if not wallet_text.is_empty():
-		var wallet_width := font.get_string_size(wallet_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
-		panel(Rect2(24,h-141,maxf(90.0,wallet_width+28.0),36))
+		panel(Rect2(24,h-141,_wallet_width(),36))
 		words(Vector2(38,h-118),wallet_text,16,NAV_COLOR)
 	if traffic_limit <= 0 and traffic_light.is_empty():
 		return
-	var origin := Vector2(w-280,h-193)
+	var origin := Vector2(w-GAUGE_OFFSET,h-193)
 	panel(Rect2(origin,Vector2(256,42)))
 	var status := "限速 %d km/h" % traffic_limit if traffic_limit > 0 else ""
 	if speed > traffic_limit+5.0 and traffic_limit > 0:
@@ -714,7 +753,7 @@ func _draw_town_prompts(w: float, h: float, white: Color, muted: Color) -> void:
 		words(Vector2(w*.5-204, h-60), "R3 翘头  ·  左杆斜下 + RT 起漂  ·  Y 看车身", 15, muted)
 
 func _draw_telemetry(bounds: Vector2, white: Color, muted: Color, accent: Color) -> void:
-	var origin := Vector2(bounds.x-280, bounds.y-143)
+	var origin := Vector2(bounds.x-GAUGE_OFFSET, bounds.y-143)
 	panel(Rect2(origin, Vector2(256, 109)))
 	words(origin+Vector2(15,34),"%03d" % roundi(speed),31,white)
 	words(origin+Vector2(83,33),"km/h",12,muted)
@@ -735,7 +774,7 @@ func _draw_telemetry(bounds: Vector2, white: Color, muted: Color, accent: Color)
 	words(origin+Vector2(15,86), status_text, 13, accent)
 	words(origin+Vector2(15,102), ground_surface+"  /  %.1f km" % (distance_m/1000), 11, muted)
 
-	panel(Rect2(24,bounds.y-94,334,60))
+	panel(Rect2(24,bounds.y-94,PEDALS_WIDTH,60))
 	var rows: Array = [["RT 油门",throttle],["LT 前刹",front],["左杆↓ 后刹",rear]]
 	for i: int in range(rows.size()):
 		var position := Vector2(38+i*107, bounds.y-70)

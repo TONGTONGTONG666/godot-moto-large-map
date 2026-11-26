@@ -2,6 +2,7 @@ extends RefCounted
 ## Shared meshes, collision rigs, and roadside fixtures for regional traffic.
 
 const Network = preload("res://scripts/regional_traffic_network.gd")
+const HeadlampHalo = preload("res://scripts/traffic_headlamp_halo.gdshader")
 const TRAFFIC_MODELS := [
 	preload("res://assets/models/traffic/sedan.glb"), preload("res://assets/models/traffic/suv.glb"),
 	preload("res://assets/models/traffic/van.glb"), preload("res://assets/models/traffic/pickup.glb"),
@@ -147,6 +148,8 @@ var _lamp := CylinderMesh.new()
 var _fabric := StandardMaterial3D.new()
 var _headlights: StandardMaterial3D
 var _position_lights: StandardMaterial3D
+var _halo_mesh := QuadMesh.new()
+var _halo_finish := ShaderMaterial.new()
 var _beams: Array[WeakRef] = []
 var _night_strength := 0.0
 
@@ -157,12 +160,15 @@ func _init() -> void:
 	_fabric.roughness = .90
 	_headlights = _running_lamp("#828a88", "#fff1cc")
 	_position_lights = _running_lamp("#771f24", "#db3b2f")
+	_halo_finish.shader = HeadlampHalo
+	_halo_mesh.material = _halo_finish
 
 func set_night_level(level: float) -> void:
 	var strength := clampf(level, 0.0, 1.0)
 	_night_strength = strength
 	_headlights.emission_energy_multiplier = .86 * strength
 	_position_lights.emission_energy_multiplier = .51 * strength
+	_halo_finish.set_shader_parameter("night_strength", strength)
 	for index in range(_beams.size()-1,-1,-1):
 		var beam := _beams[index].get_ref() as SpotLight3D
 		if beam == null:
@@ -209,6 +215,15 @@ func vehicle(parent: Node3D, index: int, town := false) -> Vehicle:
 	beam.distance_fade_length = 12.0
 	result.body.add_child(beam)
 	_beams.append(weakref(beam))
+	# 单片绘制左右光晕，随原车灯和池中车身一起显隐。
+	var halo := _lamp_mesh(beam, _halo_mesh)
+	var shoulder := maxf(height * (.55 if kind == 2 else .61), hub_height + result.tire_radius + .13)
+	var lens_width := 1.76 if town else result.width
+	var lens_center := Vector3(0, shoulder - .165, -result.length * .5 - .09)
+	halo.transform = beam.transform.affine_inverse() * _transform(lens_center,
+		Vector3(lens_width * 1.34, .56, 1.0), Basis(Vector3.UP, PI))
+	halo.visibility_range_end = 55.0
+	halo.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 	var color: String = TOWN_CAR_FINISHES[index % TOWN_CAR_FINISHES.size()] if town \
 		else CAR_FINISHES[index % CAR_FINISHES.size()]
 	for section: String in ["Shell", "Detail"]:

@@ -84,7 +84,7 @@ func setup(world: Node3D, weather: Weather, bike: Node3D, bike_layer: int = 0) -
 			_cockpit_fill = OmniLight3D.new()
 			_cockpit_fill.name = "CockpitSkyFill"
 			_cockpit_fill.light_color = Color("#bacbde")
-			_cockpit_fill.light_specular = .18
+			_cockpit_fill.light_specular = .12
 			_cockpit_fill.omni_range = 1.58
 			_cockpit_fill.omni_attenuation = 1.42
 			_cockpit_fill.light_energy = 0.0
@@ -167,7 +167,7 @@ func _update_local_lighting(harbor: float) -> float:
 		_lamp.light_energy = (HEADLAMP_ENERGY + harbor * .75) * night_level
 		_lamp.visible = street_lamps
 	if is_instance_valid(_cockpit_fill):
-		_cockpit_fill.light_energy = .34 * night_level
+		_cockpit_fill.light_energy = .38 * night_level
 		_cockpit_fill.visible = street_lamps
 	return solar
 

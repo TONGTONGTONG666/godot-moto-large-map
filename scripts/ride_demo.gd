@@ -8,7 +8,6 @@ const Visual = preload("res://scripts/detailed_bike.gd")
 const Rider = preload("res://scripts/ride_rider.gd")
 const Hud = preload("res://scripts/ride_hud.gd")
 const EngineSound = preload("res://scripts/ride_engine_audio.gd")
-const GearAudio = preload("res://scripts/gear_audio.gd")
 const Feedback = preload("res://scripts/feedback_model.gd")
 const Events = preload("res://scripts/ride_events.gd")
 const SpeedTraps = preload("res://scripts/ride_speed_traps.gd")
@@ -65,7 +64,6 @@ var passenger: Rider
 var camera: Camera3D
 var hud: Control
 var engine_audio: AudioStreamPlayer
-var gear_audio: AudioStreamPlayer
 var surface_audio: Node
 var tire_tracks: TireTracks
 var third_person: bool = false
@@ -271,8 +269,6 @@ func _ready() -> void:
 		engine_audio = EngineSound.new()
 		add_child(engine_audio)
 		engine_audio.configure(profile)
-		gear_audio = GearAudio.new()
-		add_child(gear_audio)
 		surface_audio = SurfaceAudio.new()
 		add_child(surface_audio)
 	_sync_audio_state(_can_ride())
@@ -538,8 +534,8 @@ func _physics_process(delta: float) -> void:
 		model.speed_kph = 0.0
 	if model.gear != before:
 		rider.shift_foot(before, model.gear)
-		if gear_audio != null and sound_enabled:
-			gear_audio.play_shift(before, model.gear)
+		if engine_audio != null and sound_enabled:
+			engine_audio.play_shift(before, model.gear, model.rpm)
 	passenger_jobs.guide_shift(model.speed_kph, model.gear)
 	var turning_capacity := lerpf(front_grip, rear_grip, .4)
 	if not _reversing:
@@ -624,6 +620,9 @@ func _physics_process(delta: float) -> void:
 			and not out_of_bounds and surface_state.y < .45 else 0.0
 		tire_tracks.lay(dynamics.rear_contact.point, dynamics.rear_contact.normal,
 			rubber, visual.rear_tire.x * 1.27, surface_state.x)
+		tire_tracks.update_puffs(delta, dynamics.rear_contact.point, dynamics.rear_contact.normal, ride_speed,
+			dynamics.rear_contact.grounded and not out_of_bounds and surface_state.y < .45, rear_loose,
+			stunt.rear_scrub, controls.rear, surface_state.x, weather.rainfall)
 	visual.update_dashboard(_signed_speed_kph() / 3.6, model.rpm, -1 if _reversing else model.gear)
 	var support := Plane(dynamics.rear_contact.normal, dynamics.rear_contact.point) \
 		if dynamics.rear_contact.grounded and not _reversing else Plane()
@@ -644,13 +643,13 @@ func _physics_process(delta: float) -> void:
 	_update_camera(delta)
 	_update_ghost()
 	if engine_audio != null:
-		engine_audio.update_engine(model.rpm, 0.0 if model.torque_cut else model.ecu_throttle, delta)
+		engine_audio.update_engine(model.rpm, 0.0 if model.torque_cut else model.ecu_throttle, delta, controls.throttle)
 	if surface_audio != null:
 		var lateral_use := absf(tan(motion.lean))*Dynamics.GRAVITY/maxf(motion.grip, 1.0)
 		var scrub: float = max(smoothstep(.75, 1.04, lateral_use)*.42,
 			stunt.rear_scrub, smoothstep(.4, 6.0, model.rear_slip) * .42)
 		surface_audio.update_ride(delta, ride_speed, offroad, scrub,
-			dynamics.front_contact.grounded or dynamics.rear_contact.grounded, third_person)
+			dynamics.front_contact.grounded or dynamics.rear_contact.grounded, third_person, surface_state.x, weather.rainfall)
 		if dynamics.front_touchdown and sound_enabled:
 			surface_audio.play_touchdown(dynamics.landing_impact)
 	_update_rumble(delta)
@@ -858,6 +857,9 @@ func _place_bike(at: Vector3, yaw: float) -> void:
 	_update_bike_lamps()
 	if tire_tracks != null:
 		tire_tracks.break_trail()
+		tire_tracks.clear_puffs()
+	if engine_audio != null:
+		engine_audio.reset_transients()
 	bike.position = at
 	_sync_island_ground(at.x)
 	world.regional.update_streaming(at)
@@ -1317,8 +1319,6 @@ func _sync_audio_state(can_ride: bool) -> void:
 	if surface_audio != null:
 		surface_audio.set_paused(suspend)
 	if suspend:
-		if gear_audio != null:
-			gear_audio.stop()
 		ride_event.stop_audio()
 
 func _notify(text: String) -> void:
@@ -1396,6 +1396,8 @@ func select_bike(index: int) -> bool:
 		mirrors.bind_bike(visual, bike)
 	if engine_audio != null:
 		engine_audio.configure(profile)
+	if tire_tracks != null:
+		tire_tracks.clear_puffs()
 	_update_camera(1.0, true)
 	_notify(profile.name + " · " + profile.detail)
 	return true

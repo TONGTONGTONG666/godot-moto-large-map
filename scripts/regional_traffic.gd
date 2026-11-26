@@ -59,6 +59,7 @@ var _cars: Array[Car] = []
 var _people: Array[Walker] = []
 var _idle_cars: Array[Art.Vehicle] = []
 var _idle_people: Array[Art.Person] = []
+var _junction_cache: Dictionary[int, Art.SignalFixture] = {}
 var _signals: Dictionary[int, Art.SignalFixture] = {}
 var _limit_signs: Dictionary[int, Node3D] = {}
 var _last_phase: Dictionary[int, Vector3i] = {}
@@ -74,8 +75,17 @@ var _last_rider := Vector3.INF
 
 func configure(network: Dictionary, world: Node3D = null) -> void:
 	_clear_active()
+	for fixture: Art.SignalFixture in _junction_cache.values():
+		fixture.root.free()
+	_junction_cache.clear()
 	_ground_height = Callable(world, &"height_at") if world != null else Callable()
 	graph = Network.new(network)
+	# 路口标线和灯架随路网固定，在加载时生成，骑行时只切换显示和灯相。
+	for cell: Network.Cell in graph.cells.values():
+		for index: int in cell.signals:
+			var fixture := _art.junction(self, graph, index)
+			fixture.root.hide()
+			_junction_cache[index] = fixture
 	_turn_conflicts.clear()
 	_clock = 0.0
 	_rng.seed = 80186
@@ -634,7 +644,7 @@ func _stream_fixtures(rider: Vector3, signals: Array[int], signs: Array[int]) ->
 	signs.resize(mini(signs.size(), MAX_LIMIT_SIGNS))
 	for index: int in _signals.keys():
 		if index not in signals:
-			_discard_fixture(_signals[index].root)
+			_signals[index].root.hide()
 			_signals.erase(index)
 			_last_phase.erase(index)
 	for index: int in _limit_signs.keys():
@@ -643,7 +653,8 @@ func _stream_fixtures(rider: Vector3, signals: Array[int], signs: Array[int]) ->
 			_limit_signs.erase(index)
 	for index: int in signals:
 		if not _signals.has(index):
-			_signals[index] = _art.junction(self, graph, index)
+			_signals[index] = _junction_cache[index]
+			_signals[index].root.show()
 	for index: int in signs:
 		if not _limit_signs.has(index):
 			_limit_signs[index] = _art.limit_sign(self, graph.signs[index])
@@ -687,7 +698,7 @@ func _clear_active() -> void:
 	for i in range(_people.size() - 1, -1, -1):
 		_retire_person(i)
 	for fixture: Art.SignalFixture in _signals.values():
-		_discard_fixture(fixture.root)
+		fixture.root.hide()
 	for sign: Node3D in _limit_signs.values():
 		_discard_fixture(sign)
 	_signals.clear()

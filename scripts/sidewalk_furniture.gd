@@ -1,5 +1,18 @@
 extends RefCounted
 
+static func passenger_sign(put: Callable) -> void:
+	var teal := Color("#39beaf")
+	var enamel := Color("#dcf3df")
+	put.call("round", Vector3(0, 1.42, 0), Vector3(.14, 2.84, .14), Color("#465952"))
+	put.call("round", Vector3(0, .84, 0), Vector3(.15, .22, .15), teal)
+	put.call("box", Vector3(0, 2.66, 0), Vector3(.92, 1.12, .15), Color("#374740"))
+	put.call("opal", Vector3(0, 2.66, .081), Vector3(.83, 1.02, .028), teal)
+	# 停车符号直接并入现有批次，远处仍可辨认。
+	put.call("box", Vector3(-.14, 2.66, .11), Vector3(.085, .60, .03), enamel)
+	for level: float in [2.68, 2.92]:
+		put.call("box", Vector3(.025, level, .11), Vector3(.25, .08, .03), enamel)
+	put.call("box", Vector3(.18, 2.80, .11), Vector3(.08, .32, .03), enamel)
+
 static func cafe(put: Callable) -> void:
 	var wood := Color("#977054")
 	var frame := Color("#424b46")
