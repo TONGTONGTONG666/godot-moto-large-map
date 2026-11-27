@@ -6,8 +6,14 @@ const LivingFX := preload("res://scripts/coastal_living_fx.gd")
 const RoadFinish := preload("res://assets/weather/road_surface.gdshader")
 const MarketStone := preload("res://assets/surfaces/aerial_rocks_02_color.jpg")
 const MarketNormal := preload("res://assets/surfaces/aerial_rocks_02_normal.jpg")
+const DistantLightShader := preload("res://assets/coast/distant_city_lights.gdshader")
 const BOAT_RANGE := 680.0
 const GUEST_RANGE := 92.0
+const LIGHT_RANGE := 2500.0
+const LIGHT_CULL_RADIUS := LIGHT_RANGE + 150.0
+const LIGHT_CULL_STEP := 95.0
+const LIGHT_BUFFER_STRIDE := 16
+const DECK_TOP := .602
 const WAKE_SHADER := """
 shader_type spatial;
 render_mode unshaded, blend_mix, cull_disabled, depth_draw_never, shadows_disabled;
@@ -29,6 +35,7 @@ void fragment() {
 """
 
 enum GuestPose { WATCHING, CAMERA, SEATED }
+enum LampKind { STREET, WINDOW, BEACON, NEON }
 
 class Boat:
 	var root: Node3D
@@ -44,8 +51,22 @@ class Guest:
 	var pose: GuestPose
 	var phase: float
 
+class MooredBoat:
+	var hull: MeshInstance3D
+	var phase: float
+	var waterline: float
+
 var _boats: Array[Boat] = []
+var _moored_boats: Array[MooredBoat] = []
 var _guests: Array[Guest] = []
+var _distant_buffer := PackedFloat32Array()
+var _distant_lights: MultiMeshInstance3D
+var _distant_finish: ShaderMaterial
+var _light_cull_center := Vector3(INF, INF, INF)
+var _fire_flames: Array[MeshInstance3D] = []
+var _fire_light: OmniLight3D
+var _fire_finish: StandardMaterial3D
+var _twilight := 0.0
 var market_paving: ShaderMaterial
 var _glows: Dictionary[StandardMaterial3D, float] = {}
 var _lights: Dictionary[OmniLight3D, float] = {}
@@ -127,6 +148,423 @@ func add_coffee(frame: Transform3D) -> void:
 	_festoon(site, Vector3(6.01, 2.88, -6.65), Vector3(6.01, 2.88, -.65), .43)
 	_festoon(site, Vector3(6.01, 2.88, .65), Vector3(6.01, 2.88, 6.65), .43)
 	_neon(site, "HARBOR COFFEE", Vector3(6.24, 3.27, 0), PI * .5, .35, "#ffb572", "#43ddd0")
+
+func add_mirror_reservoir(pier: Transform3D, lake: Vector2, radii: Vector2, waterline: float,
+		height_at: Callable) -> void:
+	var dock := _site("MirrorPierFestoon", pier)
+	_posted_festoon(dock, Vector3(-5.58, DECK_TOP, -2.75), Vector3(-5.58, DECK_TOP, 5.46), .39)
+	var point := lake + Vector2(radii.x * .982, -6.0)
+	var camp := _site("MirrorShoreCamp", global_transform * Transform3D(Basis.IDENTITY,
+		Vector3(point.x, 0, point.y)))
+	_camp_tent(camp, Vector3(0, 0, -4.6), .23, "#d9774d", height_at)
+	_camp_tent(camp, Vector3(1.7, 0, 3.8), -.41, "#308e94", height_at)
+	var hearth := _grounded_site(camp, "StoneCampfire", Vector3(-3.1, 0, -.1), height_at)
+	_campfire(hearth, height_at)
+	for index: int in 2:
+		var chair := _grounded_site(camp, "FoldingChair", Vector3(-.6, 0, -1.64 + index * 3.1), height_at)
+		_chair(chair, Basis(Vector3.UP, PI * -.5 + (.32 if index == 0 else -.33)), height_at)
+	_guest(camp, _floor_at(camp, Vector3(-2.2, 0, -2.65), height_at), -PI * .56, GuestPose.WATCHING, 6)
+	_guest(camp, _floor_at(camp, Vector3(-4.5, 0, 1.85), height_at), PI * .7, GuestPose.CAMERA, 2)
+	for index: int in 3:
+		var berth := lake + Vector2(radii.x * .908 + index * 4.0, -17.0 + index * 10.5)
+		_moor(camp, berth, waterline, -.58 + index * .48, ["#c86a46", "#41a39e", "#d5ac53"][index], .76)
+
+func add_yun_view(frame: Transform3D) -> void:
+	var site := _site("YunLookoutVignette", frame)
+	var furniture := TrafficArt.FixtureMesh.new()
+	_bistro(site, furniture, Vector3(-3.55, DECK_TOP, .42), PI * .5, "#3b859b", 1, .92, 1)
+	var mount := Vector3(2.64, DECK_TOP, 4.55)
+	var bronze := _finish("#778c8c", .30, .68)
+	var ink := _finish("#28383e", .40, .39)
+	var glass := _finish("#496e81", .15, .53)
+	_form(furniture, _round_mesh, mount + Vector3.UP * .043, Vector3(.46, .086, .46), bronze)
+	_form(furniture, _round_mesh, mount + Vector3.UP * .62, Vector3(.16, 1.17, .16), bronze)
+	_form(furniture, _bulb_mesh, mount + Vector3.UP * 1.25, Vector3(.47, .29, .37), bronze)
+	for side: float in [-1.0, 1.0]:
+		var bore := mount + Vector3(side * .145, 1.34, 0)
+		_member(furniture, bore + Vector3(0, .018, -.25), bore + Vector3(0, -.026, .29), .102, ink)
+		_member(furniture, bore + Vector3(0, -.026, .282), bore + Vector3(0, -.027, .310), .080, glass)
+	_guest(site, Vector3(2.64, DECK_TOP, 3.75), PI, GuestPose.WATCHING, 4)
+	_guest(site, Vector3(-3.85, DECK_TOP, 4.46), PI - .23, GuestPose.CAMERA, 5)
+	_mesh(site, "LookoutOpticsAndTerrace", furniture.bake(), Vector3.ZERO, 170.0)
+
+func add_red_bay(frame: Transform3D, height_at: Callable) -> void:
+	var site := _site("RedBayPortVignette", frame)
+	var booth := _grounded_site(site, "PortRestBooth", Vector3(6.5, 0, -7.55), height_at)
+	var furniture := TrafficArt.FixtureMesh.new()
+	var bench := _floor_at(booth, Vector3(0, 0, .48), height_at)
+	_bench(furniture, bench, Basis.IDENTITY, _footing(booth, height_at))
+	_umbrella(furniture, _floor_at(booth, Vector3(0, 0, -.43), height_at) - Vector3.UP * .04,
+		_finish("#b75346", .84, 0.0, true), 1.19)
+	_mesh(booth, "CoveredSettee", furniture.bake(), Vector3.ZERO, 170.0)
+	_guest(booth, bench, 0.0, GuestPose.SEATED, 3)
+	_guest(site, _floor_at(site, Vector3(-6.6, 0, -8.3), height_at), -PI * .75, GuestPose.CAMERA, 6)
+	_mounted_neon(site, "RED BAY PORT", Vector3(0, 4.85, -4.78), PI, .43, "#8bfde3", "#ff7d58", .18)
+	_wall_festoon(site, Vector3(-7.2, 4.07, -5.06), Vector3(7.2, 4.07, -5.06), -4.60, .46)
+	for window_x: float in [-4.65, 4.65]:
+		add_distant_light(site.to_global(Vector3(window_x, 2.86, -4.93)), LampKind.WINDOW, .74)
+	add_distant_light(site.to_global(Vector3(0, 4.86, -4.92)), LampKind.NEON, 1.09)
+
+func add_mill_market(cafe: Transform3D, bay: Vector3, height_at: Callable) -> void:
+	var cafe_site := _site("MillCafeTerrace", cafe)
+	_ground_bistro(cafe_site, Vector3(-.90, 0, -7.75), height_at, "#428b7f", 2, 1)
+	_wall_festoon(cafe_site, Vector3(-5.6, 3.0, -4.77), Vector3(5.6, 3.0, -4.77), -4.50, .47)
+	_mounted_neon(cafe_site, "MILL CAFE", Vector3(0, 3.60, -4.64), PI, .34, "#ffce87", "#60d0b3", .14)
+	var market := _site("MillMarketTerrace", global_transform * Transform3D(Basis.IDENTITY, bay))
+	_ground_bistro(market, Vector3(-13.8, 0, .30), height_at, "#c16a48", 4, 1)
+	_guest(market, _floor_at(market, Vector3(-13.0, 0, -2.30), height_at), PI * .36, GuestPose.WATCHING, 5)
+
+func add_saltworks(frame: Transform3D, quay_face: float, quay_height: float, height_at: Callable) -> void:
+	var shore := _site("SaltworksVisitorTerrace", frame)
+	var picnic := _grounded_site(shore, "SaltPanPicnic", Vector3(-6.5, 0, -4.3), height_at)
+	var furniture := TrafficArt.FixtureMesh.new()
+	_picnic(furniture, _footing(picnic, height_at))
+	_mesh(picnic, "TimberPicnicTable", furniture.bake(), Vector3.ZERO, 155.0)
+	_guest(shore, _floor_at(shore, Vector3(-6.7, 0, -6.9), height_at), .30, GuestPose.CAMERA, 0)
+	_guest(shore, _floor_at(shore, Vector3(-3.5, 0, -6.15), height_at), -.43, GuestPose.WATCHING, 7)
+	_mounted_neon(shore, "SALTWORKS", Vector3(0, 2.61, -2.34), PI, .33, "#ffe1a3", "#76b6a8", .115)
+	var quay := _site("SaltBreakwaterVignette", global_transform * Transform3D(Basis.IDENTITY,
+		Vector3(0, quay_height - .025, quay_face + 1.0)))
+	for span: Vector2 in [Vector2(1513, 1533), Vector2(1568, 1586)]:
+		_posted_festoon(quay, Vector3(span.x, 0, 0), Vector3(span.y, 0, 0), .69)
+	_moor(quay, Vector2(1521, quay_face - 27.0), 0.0, -.89, "#b97252", 1.24)
+	_moor(quay, Vector2(1577, quay_face - 35.0), 0.0, -.38, "#427b8b", 1.37)
+
+func add_south_cape(frame: Transform3D, inland: Vector3, height_at: Callable) -> void:
+	var site := _site("SouthCapeLighthouseVignette", Transform3D(Basis.looking_at(-inland), frame.origin))
+	_ground_bistro(site, Vector3(0, 0, 7.8), height_at, "#2f8193", 0, 0)
+	for index: int in 2:
+		var bike := _grounded_site(site, "LighthouseParkedBike", Vector3(2.6 + index * 1.28, 0, 4.35),
+			height_at, true)
+		var furniture := TrafficArt.FixtureMesh.new()
+		_parked_motorcycle(furniture, Vector3.DOWN * .019, .27 + index * .16, ["#a94938", "#2a7079"][index])
+		_mesh(bike, "LeaningMotorcycle", furniture.bake(), Vector3.ZERO, 155.0)
+	_guest(site, _floor_at(site, Vector3(-3.5, 0, 5.35), height_at), .37, GuestPose.CAMERA, 2)
+	_guest(site, _floor_at(site, Vector3(-4.55, 0, 6.72), height_at), -.12, GuestPose.WATCHING, 6)
+
+func add_wind_view(frame: Transform3D, height_at: Callable) -> void:
+	var site := _site("SaltPineWindVignette", frame)
+	var rest := _grounded_site(site, "TurbineViewingBench", Vector3(5.3, 0, -1.72), height_at)
+	var furniture := TrafficArt.FixtureMesh.new()
+	_bench(furniture, Vector3.ZERO, Basis(Vector3.UP, -PI * .40), _footing(rest, height_at))
+	_mesh(rest, "RidgeBench", furniture.bake(), Vector3.ZERO, 155.0)
+	_guest(site, _floor_at(site, Vector3(6.15, 0, .30), height_at), PI * .44, GuestPose.CAMERA, 3)
+	_guest(site, _floor_at(site, Vector3(5.0, 0, -3.70), height_at), PI * .49, GuestPose.WATCHING, 2)
+
+func _floor_at(site: Node3D, at: Vector3, height_at: Callable) -> Vector3:
+	var world := get_parent_node_3d()
+	var point := world.to_local(site.to_global(at))
+	point.y = height_at.call(point.x, point.z)
+	return site.to_local(world.to_global(point))
+
+func _grounded_site(site: Node3D, label: String, at: Vector3, height_at: Callable, align := false) -> Node3D:
+	var fixture := Node3D.new()
+	fixture.name = label
+	fixture.position = _floor_at(site, at, height_at)
+	if align:
+		var span_x := _floor_at(site, at + Vector3.RIGHT * .60, height_at) \
+			- _floor_at(site, at - Vector3.RIGHT * .60, height_at)
+		var span_z := _floor_at(site, at + Vector3.BACK * .87, height_at) \
+			- _floor_at(site, at - Vector3.BACK * .87, height_at)
+		var up := span_z.cross(span_x).normalized()
+		fixture.basis = Basis.looking_at(-span_z.normalized(), up)
+	site.add_child(fixture, true)
+	return fixture
+
+func _footing(site: Node3D, height_at: Callable) -> Callable:
+	return func(at: Vector3) -> Vector3: return _floor_at(site, at, height_at)
+
+func _ground_bistro(site: Node3D, at: Vector3, height_at: Callable, color: String, style: int, guests: int) -> void:
+	var terrace := _grounded_site(site, "BistroSet", at, height_at)
+	var furniture := TrafficArt.FixtureMesh.new()
+	_bistro(terrace, furniture, Vector3.ZERO, PI * .5, color, style, 1.0, guests, _footing(terrace, height_at))
+	_mesh(terrace, "BistroFurniture", furniture.bake(), Vector3.ZERO, 155.0)
+
+func _camp_tent(site: Node3D, at: Vector3, yaw: float, color: String, height_at: Callable) -> void:
+	var tent := _grounded_site(site, "AFrameTent", at, height_at)
+	tent.rotation.y = yaw
+	var corners := PackedVector3Array()
+	for point: Vector3 in [Vector3(-1.26, 0, -1.40), Vector3(1.26, 0, -1.40),
+			Vector3(-1.26, 0, 1.40), Vector3(1.26, 0, 1.40)]:
+		corners.append(_floor_at(tent, point, height_at))
+	var front := corners[0].lerp(corners[1], .5) + Vector3.UP * 1.47
+	var back := corners[2].lerp(corners[3], .5) + Vector3.UP * 1.40
+	var tarp := SurfaceTool.new()
+	tarp.begin(Mesh.PRIMITIVE_TRIANGLES)
+	_quad(tarp, corners[0], corners[2], front, back)
+	_quad(tarp, front, back, corners[1], corners[3])
+	for point: Vector3 in [corners[2], back, corners[3]]:
+		tarp.add_vertex(point)
+	tarp.generate_normals()
+	var kit := TrafficArt.FixtureMesh.new()
+	kit.add(tarp.commit(), Transform3D.IDENTITY, _finish(color, .88, 0.0, true))
+	var alloy := _finish("#dbc9a6", .57, .16)
+	var canvas := _finish("#312c29", .91, 0.0, true)
+	var entrance := SurfaceTool.new()
+	entrance.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var sill := corners[0].lerp(corners[1], .5)
+	for point: Vector3 in [sill.lerp(corners[0], .77), front - Vector3.UP * .27, sill.lerp(corners[1], .77)]:
+		entrance.add_vertex(point + Vector3.BACK * .055)
+	entrance.generate_normals()
+	kit.add(entrance.commit(), Transform3D.IDENTITY, canvas)
+	for index: int in 4:
+		var corner := corners[index]
+		var tip := front if index < 2 else back
+		_member(kit, corner, tip, .031, alloy)
+		var stake := _floor_at(tent, corner * 1.19, height_at)
+		_member(kit, tip.lerp(corner, .42), stake + Vector3.UP * .047, .009, alloy)
+	_mesh(tent, "StitchedCanvasAndGuyLines", kit.bake(), Vector3.ZERO, 170.0)
+
+func _campfire(site: Node3D, height_at: Callable) -> void:
+	var stone := TrafficArt.FixtureMesh.new()
+	for index: int in 12:
+		var angle := index * TAU / 12.0
+		var rim := _floor_at(site, Vector3(cos(angle), 0, sin(angle)) * .65, height_at)
+		_form(stone, _bulb_mesh, rim + Vector3.UP * .124, Vector3(.35, .29, .38),
+			_finish(["#79736d", "#9b8e7a", "#656661"][index % 3], .94), Basis(Vector3.UP, angle))
+	var soil := _finish("#36302a", .96)
+	_form(stone, _round_mesh, Vector3(0, .029, 0), Vector3(1.14, .12, 1.14), soil)
+	for index: int in 5:
+		var angle := index * TAU / 5.0
+		var radial := Vector3(cos(angle), 0, sin(angle))
+		_member(stone, radial * .40 + Vector3.UP * .14,
+			radial * -.23 + Vector3.UP * (.19 + index * .029), .087, _finish("#493024", .92))
+	_mesh(site, "FireRingAndLogs", stone.bake(), Vector3.ZERO, 140.0)
+	_fire_finish = _glow("#ff8230", 2.9)
+	var flame_mesh := SphereMesh.new()
+	flame_mesh.radial_segments = 7
+	flame_mesh.rings = 3
+	for index: int in 5:
+		var radial := Vector2.from_angle(index * TAU / 5.0) * (.08 + index * .037)
+		var flame := _mesh(site, "CampfireFlame", flame_mesh, Vector3(radial.x, .27, radial.y), 105.0)
+		flame.material_override = _fire_finish
+		_fire_flames.append(flame)
+	_fire_light = _spill(site, Vector3(0, .48, 0), "#ff9b52", 4.25, .86)
+	_pose_fire()
+
+func _pose_fire() -> void:
+	for index: int in _fire_flames.size():
+		var flame := _fire_flames[index]
+		var phase := _clock * (10.7 + index * 1.35) + index * 2.41
+		var jump := .41 + .10 * sin(phase) + .048 * sin(phase * 1.83)
+		flame.scale = Vector3(.21, jump, .18)
+		flame.position.y = .18 + jump * .34
+		flame.rotation.z = .32 * sin(phase * .77)
+	_fire_finish.emission_energy_multiplier = _twilight * (2.92 + .26 * sin(_clock * 14.3))
+	_fire_light.light_energy = _twilight * (.82 + .14 * sin(_clock * 11.1) + .06 * sin(_clock * 19.5))
+
+func _chair(site: Node3D, axes: Basis, height_at: Callable) -> void:
+	var kit := TrafficArt.FixtureMesh.new()
+	var oak := _finish("#a6744d", .73)
+	_form(kit, _box_mesh, axes * Vector3(0, .40, 0), Vector3(.58, .076, .47), oak, axes)
+	for side: float in [-1.0, 1.0]:
+		var leg_x := side * .232
+		_member(kit, _floor_at(site, axes * Vector3(leg_x, 0, -.245), height_at),
+			axes * Vector3(leg_x, .81, .293), .029, oak)
+		_member(kit, _floor_at(site, axes * Vector3(leg_x, 0, .258), height_at),
+			axes * Vector3(leg_x, .41, -.228), .029, oak)
+	_form(kit, _box_mesh, axes * Vector3(0, .70, .267), Vector3(.57, .17, .052), oak, axes)
+	_mesh(site, "FoldingOakSeat", kit.bake(), Vector3.ZERO, 155.0)
+
+func _bench(kit: TrafficArt.FixtureMesh, at: Vector3, axes: Basis, floor_at: Callable) -> void:
+	var oak := _finish("#a77951", .76)
+	var metal := _finish("#3c4a47", .57, .30)
+	for leg_x: float in [-.74, .74]:
+		for leg_z: float in [-.19, .19]:
+			var foot: Vector3 = floor_at.call(at + axes * Vector3(leg_x, 0, leg_z))
+			_member(kit, foot, at + axes * Vector3(leg_x, .44, leg_z), .041, metal)
+		_member(kit, at + axes * Vector3(leg_x, .42, .19), at + axes * Vector3(leg_x, .93, .29), .035, metal)
+	for index: int in 3:
+		_form(kit, _box_mesh, at + axes * Vector3(0, .435, (index - 1) * .144),
+			Vector3(1.93, .055, .132), oak, axes)
+	for height: float in [.68, .84]:
+		_form(kit, _box_mesh, at + axes * Vector3(0, height, .21 + (height - .60) * .18),
+			Vector3(1.93, .125, .044), oak, axes)
+
+func _picnic(kit: TrafficArt.FixtureMesh, floor_at: Callable) -> void:
+	var oak := _finish("#aa8058", .76)
+	var braces := _finish("#765641", .78)
+	for leg_x: float in [-.67, .67]:
+		for side: float in [-1.0, 1.0]:
+			_member(kit, floor_at.call(Vector3(leg_x, 0, side * .66)), Vector3(leg_x, .75, side * .27), .065, braces)
+		_member(kit, Vector3(leg_x, .40, -.78), Vector3(leg_x, .40, .78), .053, braces)
+	for index: int in 5:
+		_form(kit, _box_mesh, Vector3(0, .755, (index - 2) * .155), Vector3(1.98, .08, .144), oak)
+	for side: float in [-1.0, 1.0]:
+		for index: int in 2:
+			_form(kit, _box_mesh, Vector3(0, .454, side * (.53 + index * .146)), Vector3(1.98, .066, .135), oak)
+
+func _posted_festoon(site: Node3D, start: Vector3, end: Vector3, sag: float) -> void:
+	var kit := TrafficArt.FixtureMesh.new()
+	var metal := _finish("#454c48", .56, .37)
+	for at: Vector3 in [start, end]:
+		_form(kit, _round_mesh, at + Vector3.UP * .055, Vector3(.29, .11, .29), metal)
+		_member(kit, at, at + Vector3.UP * 2.75, .049, metal)
+	_mesh(site, "FestoonMounts", kit.bake(), Vector3.ZERO, 175.0)
+	_festoon(site, start + Vector3.UP * 2.71, end + Vector3.UP * 2.71, sag)
+
+func _wall_festoon(site: Node3D, start: Vector3, end: Vector3, wall_z: float, sag: float) -> void:
+	var kit := TrafficArt.FixtureMesh.new()
+	for at: Vector3 in [start, end]:
+		_member(kit, at, Vector3(at.x, at.y, wall_z), .038, _finish("#434743", .57, .34))
+	_mesh(site, "WallFestoonBrackets", kit.bake(), Vector3.ZERO, 175.0)
+	_festoon(site, start, end, sag)
+
+func _mounted_neon(site: Node3D, message: String, at: Vector3, yaw: float, height: float,
+		ink: String, trim: String, wall_depth: float) -> void:
+	var kit := TrafficArt.FixtureMesh.new()
+	var inward := Vector3.FORWARD.rotated(Vector3.UP, yaw)
+	_member(kit, at, at + inward * wall_depth, .095, _finish("#322f2b", .69, .28))
+	_mesh(site, "SignWallMount", kit.bake(), Vector3.ZERO, 170.0)
+	_neon(site, message, at, yaw, height, ink, trim)
+
+func _moor(site: Node3D, at: Vector2, waterline: float, yaw: float, paint: String, size: float) -> void:
+	var boat := MooredBoat.new()
+	var mooring := Node3D.new()
+	mooring.name = "MooredSkiff"
+	site.add_child(mooring, true)
+	mooring.global_transform = global_transform * Transform3D(Basis(Vector3.UP, yaw),
+		Vector3(at.x, waterline, at.y))
+	boat.hull = _mesh(mooring, "PaintedWoodSkiff", _skiff(paint), Vector3.ZERO, BOAT_RANGE)
+	boat.hull.scale = Vector3.ONE * size
+	boat.phase = _moored_boats.size() * 1.87
+	boat.waterline = size * .038
+	_moored_boats.append(boat)
+	_rock_moored_boat(boat)
+
+func _skiff(paint: String) -> ArrayMesh:
+	var kit := TrafficArt.FixtureMesh.new()
+	var stations := PackedVector3Array([Vector3(.032, .47, -2.45), Vector3(.38, .33, -1.83),
+		Vector3(.71, .25, -.72), Vector3(.73, .225, .55), Vector3(.52, .27, 1.91)])
+	var planks := SurfaceTool.new()
+	planks.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var trim := _finish("#e0b17d", .68)
+	for index: int in range(stations.size() - 1):
+		var front := stations[index]
+		var back := stations[index + 1]
+		for side: float in [-1.0, 1.0]:
+			var rail_a := Vector3(front.x * side, front.y, front.z)
+			var rail_b := Vector3(back.x * side, back.y, back.z)
+			var bottom_a := Vector3(rail_a.x * .65, -.19, rail_a.z)
+			var bottom_b := Vector3(rail_b.x * .65, -.19, rail_b.z)
+			_quad(planks, rail_a, bottom_a, rail_b, bottom_b)
+			_member(kit, rail_a, rail_b, .046, trim)
+		_quad(planks, Vector3(-front.x * .65, -.19, front.z), Vector3(front.x * .65, -.19, front.z),
+			Vector3(-back.x * .65, -.19, back.z), Vector3(back.x * .65, -.19, back.z))
+	_quad(planks, Vector3(-.52, .27, 1.91), Vector3(.52, .27, 1.91),
+		Vector3(-.34, -.19, 1.91), Vector3(.34, -.19, 1.91))
+	planks.generate_normals()
+	kit.add(planks.commit(), Transform3D.IDENTITY, _finish(paint, .45, 0.0, true))
+	for seat_z: float in [-1.24, -.18, 1.04]:
+		_form(kit, _box_mesh, Vector3(0, .131, seat_z), Vector3(.99, .076, .28), trim)
+	var oak := _finish("#946445", .69)
+	_member(kit, Vector3(-.24, .20, -1.51), Vector3(.32, .20, 1.27), .027, oak)
+	_form(kit, _box_mesh, Vector3(.36, .20, 1.49), Vector3(.17, .06, .47), trim, Basis(Vector3.UP, .19))
+	return kit.bake()
+
+func _rock_moored_boat(boat: MooredBoat) -> void:
+	var phase := _clock + boat.phase
+	boat.hull.position.y = boat.waterline + sin(phase * 1.23) * .055
+	boat.hull.rotation = Vector3(sin(phase * .79) * .025, sin(phase * .41) * .042, sin(phase * 1.04) * .048)
+
+func add_distant_light(at: Vector3, kind: LampKind, energy: float) -> void:
+	var index := float(_distant_buffer.size()) / LIGHT_BUFFER_STRIDE
+	var variant := fposmod(index * .61803399, 1.0)
+	var phase := 0.0 if kind == LampKind.BEACON else variant
+	var diameter := 1.24 if kind == LampKind.BEACON else lerpf(.67, 1.05, variant)
+	var origin := to_local(at)
+	# 三行实例变换之后依次写入灯型、相位、直径及亮度。
+	_distant_buffer.append_array(PackedFloat32Array([
+		1.0, 0.0, 0.0, origin.x,
+		0.0, 1.0, 0.0, origin.y,
+		0.0, 0.0, 1.0, origin.z,
+		float(kind) / 3.0, phase, diameter, energy,
+	]))
+
+func add_distant_lights(world: Node3D) -> void:
+	var land: Node3D = world.mainland
+	for side: float in [-1.0, 1.0]:
+		var edge: float = land.BRIDGE_Z + side * (land.BRIDGE_WIDTH * .5 + .06)
+		for rail_x: int in range(ceili(land.bridge[0].x) + 15, int(land.BRIDGE_END) - 8, 15):
+			add_distant_light(world.to_global(Vector3(rail_x, land._bridge_height(rail_x) + 1.10, edge)),
+				LampKind.STREET, .92)
+		for tower_x: float in [620.0, 884.0]:
+			var cap := Vector3(tower_x, land._bridge_height(tower_x) + 35.25, land.BRIDGE_Z + side * 6.85)
+			add_distant_light(world.to_global(cap), LampKind.BEACON, 1.35)
+	for rotor: Node3D in land.scenery._rotors:
+		var hub: Node3D = rotor.get_parent_node_3d()
+		add_distant_light(hub.to_global(Vector3(0, rotor.position.y + .93, -.20)), LampKind.BEACON, 1.24)
+	for lamp: SpotLight3D in world.town_lamps:
+		add_distant_light(lamp.global_position, LampKind.STREET, .94)
+	for home: Node in world.get_children():
+		if not home is Node3D or home.get_child_count() == 0 \
+				or home.get_child(0).scene_file_path != world.City.APARTMENT.resource_path:
+			continue
+		for index: int in 4:
+			var window := Vector3(-3.28 + index * 2.17, 3.75 + float(index % 3) * 1.47, 5.07)
+			var kind := LampKind.WINDOW if index % 3 != 0 else LampKind.STREET
+			add_distant_light(home.to_global(window), kind, .85)
+	var cityscape: Node3D = world.regional._scenery
+	for mount: Dictionary in cityscape._lamp_mounts:
+		var bulb: Transform3D = mount.pose
+		add_distant_light(world.to_global(bulb.origin), LampKind.STREET, .88)
+	for block in cityscape._blocks:
+		var windows: Array = []
+		for kind: String in ["window", "harbor_glazing", "tower_glass", "shop_glass"]:
+			windows.append_array(block.props.get(kind, []))
+		var count := mini(windows.size(), 3)
+		for index: int in count:
+			var selected := floori((index + .25 + .11 * (block.variation % 5)) * windows.size() / count)
+			var pane: Transform3D = windows[selected][0]
+			var kind := LampKind.STREET if (block.variation + index) % 3 == 0 else LampKind.WINDOW
+			if block.style == "harbor" and index == 0 and block.variation % 2 == 0:
+				kind = LampKind.NEON
+			add_distant_light(block.root.to_global(_window_lamp(pane, block.solids)), kind, .87)
+
+	var batch := MultiMesh.new()
+	batch.transform_format = MultiMesh.TRANSFORM_3D
+	batch.use_custom_data = true
+	batch.mesh = QuadMesh.new()
+	batch.instance_count = int(float(_distant_buffer.size()) / LIGHT_BUFFER_STRIDE)
+	batch.buffer = _distant_buffer
+	_distant_finish = ShaderMaterial.new()
+	_distant_finish.shader = DistantLightShader
+	_distant_lights = MultiMeshInstance3D.new()
+	_distant_lights.name = "ContinentalDistantLights"
+	_distant_lights.multimesh = batch
+	_distant_lights.material_override = _distant_finish
+	_distant_lights.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_distant_lights.visibility_range_end = LIGHT_RANGE
+	_distant_lights.ignore_occlusion_culling = true
+	_distant_lights.hide()
+	add_child(_distant_lights)
+
+func _window_lamp(pane: Transform3D, solids: Array) -> Vector3:
+	var closest := INF
+	var outward := pane.basis.z.normalized()
+	var pane_normal := outward
+	for solid: Array in solids:
+		var basis := Basis(Vector3.UP, solid[3])
+		var relative := basis.inverse() * (pane.origin - Vector3(solid[1]))
+		var half: Vector3 = solid[2] * .5
+		var clamped := relative.clamp(-half, half)
+		var offset := basis * (relative - clamped)
+		var distance := offset.length_squared()
+		if distance < .00001 or distance >= closest:
+			continue
+		if absf(offset.normalized().dot(pane_normal)) > .78:
+			outward = pane_normal * signf(offset.dot(pane_normal))
+			closest = distance
+	return pane.origin + outward * (pane.basis.z.length() * .5 + .045)
+
+func _update_light_culling(eye: Vector3) -> void:
+	var center := _distant_lights.to_local(eye)
+	if center.distance_squared_to(_light_cull_center) <= LIGHT_CULL_STEP * LIGHT_CULL_STEP:
+		return
+	_light_cull_center = center
+	# 全图批次共用一个包围盒，逐灯的实际可见距离在顶点着色器计算。
+	var extent := Vector3.ONE * LIGHT_CULL_RADIUS
+	_distant_lights.custom_aabb = AABB(center - extent, extent * 2.0)
 
 func add_cruisers(height_at: Callable) -> void:
 	var yacht := _boat_mesh(false)
@@ -275,23 +713,30 @@ func _sail_point(origin: Vector3, height: float, foot: float, rake: float, rise:
 	return origin + Vector3(belly, rise * height, rise * rake + width * foot * (1.0 - rise))
 
 func _bistro(site: Node3D, kit: TrafficArt.FixtureMesh, at: Vector3, yaw: float, stripe: String,
-		style: int, canopy_scale := 1.0) -> void:
+		style: int, canopy_scale := 1.0, guest_count := 2, floor_at := Callable()) -> void:
 	var axes := Basis(Vector3.UP, yaw)
 	var metal := _finish("#424b50", .42, .45)
 	var wood := _finish("#b8885e", .65)
 	var enamel := _finish("#ebddc4", .54)
 	_form(kit, _round_mesh, at + Vector3.UP * .73, Vector3(.81, .058, .81), wood)
 	_form(kit, _round_mesh, at + Vector3.UP * .345, Vector3(.055, .69, .055), metal)
-	_form(kit, _round_mesh, at + Vector3.UP * .041, Vector3(.52, .077, .52), metal)
-	_umbrella(kit, at, _finish(stripe, .89, 0.0, true), canopy_scale)
+	var foot_size := Vector3(.21, .087, .21) if floor_at.is_valid() else Vector3(.52, .077, .52)
+	_form(kit, _round_mesh, at + Vector3.UP * (.031 if floor_at.is_valid() else .041), foot_size, metal)
+	var umbrella_at := at - Vector3.UP * .04 if floor_at.is_valid() else at
+	_umbrella(kit, umbrella_at, _finish(stripe, .89, 0.0, true), canopy_scale)
 	for side: float in [-1.0, 1.0]:
 		var seat := at + axes.x * side * .89
+		if floor_at.is_valid():
+			seat = floor_at.call(seat)
 		var chair := Basis.looking_at(-axes.x * side)
 		_form(kit, _round_mesh, seat + Vector3.UP * .437, Vector3(.47, .066, .42), wood, chair)
 		for leg_side: float in [-1.0, 1.0]:
 			for depth: float in [-1.0, 1.0]:
 				var foot := seat + chair * Vector3(leg_side * .18, .024, depth * .158)
-				_member(kit, foot, foot + Vector3.UP * .406, .018, metal)
+				var joint := foot + Vector3.UP * .406
+				if floor_at.is_valid():
+					foot = floor_at.call(foot)
+				_member(kit, foot, joint, .018, metal)
 			var back := seat + chair * Vector3(leg_side * .176, .43, .173)
 			_member(kit, back, back + chair * Vector3(0, .37, .055), .019, metal)
 		_form(kit, _box_mesh, seat + chair * Vector3(0, .741, .217), Vector3(.40, .116, .038), wood, chair)
@@ -299,7 +744,8 @@ func _bistro(site: Node3D, kit: TrafficArt.FixtureMesh, at: Vector3, yaw: float,
 		_form(kit, _round_mesh, cup + Vector3.UP * .766, Vector3(.115, .015, .115), enamel)
 		_form(kit, _round_mesh, cup + Vector3.UP * .798, Vector3(.063, .055, .063), enamel)
 		_form(kit, _round_mesh, cup + Vector3.UP * .827, Vector3(.047, .004, .047), _finish("#694735", .57))
-		_guest(site, seat, atan2(chair.z.x, chair.z.z), GuestPose.SEATED, style + int(side > 0.0))
+		if guest_count > int(side > 0.0):
+			_guest(site, seat, atan2(chair.z.x, chair.z.z), GuestPose.SEATED, style + int(side > 0.0))
 
 func _umbrella(kit: TrafficArt.FixtureMesh, at: Vector3, stripe: StandardMaterial3D, radius_scale: float) -> void:
 	var wood := _finish("#846050", .64)
@@ -442,7 +888,7 @@ func _neon(site: Node3D, text: String, at: Vector3, yaw: float, height: float, i
 	_spill(sign, Vector3(-width * .22, -.16, .34), ink, 5.5, .95)
 	_spill(sign, Vector3(width * .22, -.16, .34), trim, 5.5, .95)
 
-func _spill(parent: Node3D, at: Vector3, tint: String, distance: float, energy: float) -> void:
+func _spill(parent: Node3D, at: Vector3, tint: String, distance: float, energy: float) -> OmniLight3D:
 	var light := OmniLight3D.new()
 	light.position = at
 	light.light_color = Color(tint)
@@ -455,26 +901,42 @@ func _spill(parent: Node3D, at: Vector3, tint: String, distance: float, energy: 
 	light.hide()
 	parent.add_child(light)
 	_lights[light] = energy
+	return light
 
 func set_night_level(level: float) -> void:
-	var twilight := smoothstep(.035, .82, level)
+	_twilight = smoothstep(.035, .82, level)
 	for material: StandardMaterial3D in _glows:
-		material.emission_energy_multiplier = _glows[material] * twilight
+		material.emission_energy_multiplier = _glows[material] * _twilight
 	for light: OmniLight3D in _lights:
-		light.light_energy = _lights[light] * twilight
-		light.visible = twilight > 0.0
+		light.light_energy = _lights[light] * _twilight
+		light.visible = _twilight > 0.0
+	if _distant_lights != null:
+		_distant_lights.visible = _twilight > 0.0
+		_distant_finish.set_shader_parameter(&"night_level", _twilight)
+		var camera := get_viewport().get_camera_3d()
+		if _distant_lights.visible and camera != null:
+			_update_light_culling(camera.global_position)
+	if _fire_light != null:
+		_pose_fire()
 
 func _process(delta: float) -> void:
 	var camera := get_viewport().get_camera_3d()
 	if camera == null:
 		return
 	var eye := camera.global_position
+	if _distant_lights != null and _distant_lights.visible:
+		_update_light_culling(eye)
 	for boat: Boat in _boats:
 		if boat.root.global_position.distance_squared_to(eye) < BOAT_RANGE * BOAT_RANGE:
 			boat.phase = fposmod(boat.phase + boat.rate * delta, TAU)
 			boat.clock += delta
 			_pose_boat(boat)
 	_clock += delta
+	for boat: MooredBoat in _moored_boats:
+		if boat.hull.global_position.distance_squared_to(eye) < BOAT_RANGE * BOAT_RANGE:
+			_rock_moored_boat(boat)
+	if _fire_light != null and _fire_light.global_position.distance_squared_to(eye) < 120.0 * 120.0:
+		_pose_fire()
 	_guest_tick += delta
 	if _guest_tick < .045:
 		return

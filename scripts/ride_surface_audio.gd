@@ -34,7 +34,8 @@ func update_ride(delta: float, speed_kph: float, loose: bool, scrub: float,
 	var rolling := smoothstep(2.0, 70.0, speed_kph) if grounded else 0.0
 	var canopy := .47 if third_person else 1.0
 	var blend := 1.0 - exp(-delta*12.0)
-	_mix(_wind, speed*canopy, -18.0, lerpf(.80, 1.24, speed), blend)
+	var rush := 0.0 if third_person else smoothstep(70.0, 150.0, speed_kph)
+	_mix(_wind, speed*canopy, -18.0 + 2.0 * rush, lerpf(.80, 1.24, speed) + .09 * rush, blend)
 	_mix(_road, rolling if not loose else 0.0, -30.0, lerpf(.68, 1.25, rolling), blend)
 	_mix(_gravel, rolling if loose else 0.0, -23.0, lerpf(.65, 1.40, rolling), blend)
 	_mix(_scrub, scrub*rolling, -18.0, lerpf(.84, 1.36, scrub), blend)

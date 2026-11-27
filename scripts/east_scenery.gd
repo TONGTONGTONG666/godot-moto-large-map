@@ -21,6 +21,7 @@ var _window := StandardMaterial3D.new()
 var _lit_windows: Array[OmniLight3D] = []
 var _beacon: MeshInstance3D
 var _clock := 0.0
+var _lake_material: ShaderMaterial
 
 func build(world: Node3D, east: East, planting: Node3D) -> void:
 	_world = world
@@ -49,9 +50,21 @@ func set_dusk(enabled: bool) -> void:
 
 func set_night_level(level: float) -> void:
 	_window.emission_energy_multiplier = .72 * level
+	_lake_material.set_shader_parameter(&"night_reflection", level)
 	for lamp: OmniLight3D in _lit_windows:
 		lamp.light_energy = WINDOW_LIGHT_ENERGY * level
 		lamp.visible = level > 0.0
+
+func set_sun_direction(direction: Vector3) -> void:
+	_lake_material.set_shader_parameter(&"sun_direction", direction)
+
+func add_vignettes(life: Node3D) -> void:
+	var pier := get_node("East_mirror_pier") as Node3D
+	var summit := get_node("East_yun_lookout") as Node3D
+	var yard := get_node("East_red_yard") as Node3D
+	life.add_mirror_reservoir(pier.global_transform, East.LAKE, East.LAKE_RADII, East.LAKE_LEVEL, _world.height_at)
+	life.add_yun_view(summit.global_transform)
+	life.add_red_bay(yard.global_transform, _world.height_at)
 
 func _process(delta: float) -> void:
 	if _beacon != null:
@@ -134,9 +147,10 @@ func _cook_lake() -> void:
 	var water := MeshInstance3D.new()
 	water.name = "MirrorReservoir"
 	water.mesh = plane
-	var material := ShaderMaterial.new()
-	material.shader = LAKE_SHADER
-	water.material_override = material
+	_lake_material = ShaderMaterial.new()
+	_lake_material.shader = LAKE_SHADER
+	_lake_material.set_shader_parameter(&"sun_direction", _world._sun.global_basis.z)
+	water.material_override = _lake_material
 	water.position = Vector3(East.LAKE.x,East.LAKE_LEVEL,East.LAKE.y)
 	water.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(water)

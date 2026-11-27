@@ -1,6 +1,7 @@
 extends SceneTree
 const Profiles=preload("res://scripts/bike_profiles.gd")
 const Audio=preload("res://scripts/ride_engine_audio.gd")
+const RegionalRoads=preload("res://scripts/american_routes.gd")
 var checks: int=0
 var failures: Array[String]=[]
 func _initialize() -> void:
@@ -26,10 +27,20 @@ func run() -> void:
 	var sampled: int=0
 	for route: Dictionary in d.world.routes:
 		var points: PackedVector3Array=route.points
+		var stations := PackedFloat32Array([0.0])
+		var divided: bool = route.get("category", "") == "interstate"
+		if divided:
+			for index: int in range(1, points.size()):
+				var span := points[index] - points[index - 1]
+				stations.append(stations[-1] + Vector2(span.x, span.z).length())
 		for i: int in range(0,points.size(),4):
 			var tangent: Vector3=(points[mini(i+1,points.size()-1)]-points[maxi(0,i-1)]).normalized()
 			var side:=Vector3(tangent.z,0,-tangent.x).normalized()
-			for lateral: float in ([0.0] if route.dirt else [-2.8,0.0,2.8]):
+			var median := RegionalRoads.median_half(route, stations[i], stations[-1]) if divided else 0.0
+			var offsets := [0.0] if route.dirt else [-2.8, 0.0, 2.8]
+			if median >= 1.6:
+				offsets = [-median - 2.2, median + 2.2]
+			for lateral: float in offsets:
 				var p: Vector3=points[i]+side*lateral
 				p.y=d.world.height_at(p.x,p.z)
 				var q=PhysicsRayQueryParameters3D.create(p+Vector3.UP*50,p-Vector3.UP*2,1)

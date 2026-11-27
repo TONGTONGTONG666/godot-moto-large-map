@@ -74,9 +74,7 @@ func _ready() -> void:
 	_station()
 	_lookout()
 	if DisplayServer.get_name() != "headless":
-		world_life = WorldLife.new()
-		world_life.name = "WorldLifeVignettes"
-		add_child(world_life)
+		_create_world_life()
 		world_life.add_lookout(global_transform * lookout_frame, Layout.road_height(-44.0) - .08)
 	City.build(self)
 	_trail()
@@ -99,9 +97,32 @@ func _ready() -> void:
 		var moto_store := Transform3D(Basis.IDENTITY, Vector3(300, height_at(300, -120.25), -120.25))
 		world_life.add_market(market, global_transform * moto_store)
 		world_life.add_cruisers(height_at)
+		_build_landmark_vignettes()
 	if town_traffic.has_method("set_regional_network"):
 		town_traffic.call("set_regional_network", regional.traffic_network())
 	_flush_batches()
+
+func _create_world_life() -> void:
+	world_life = WorldLife.new()
+	world_life.name = "WorldLifeVignettes"
+	add_child(world_life)
+
+func _build_landmark_vignettes() -> void:
+	var scenery := mainland.scenery
+	scenery._east.add_vignettes(world_life)
+	scenery.get_node("InlandDistricts").add_vignette(world_life)
+	scenery._north.add_vignettes(world_life)
+	for stop: Dictionary in landmarks.stops:
+		match String(stop.id):
+			"south":
+				var point: Vector3 = stop.bay.position
+				var inland := (point - curve.get_closest_point(point)).slide(Vector3.UP).normalized()
+				var lighthouse: Node3D = landmarks._lighthouse_lamp.get_parent()
+				world_life.add_south_cape(lighthouse.global_transform, inland, height_at)
+			"wind":
+				world_life.add_wind_view(stop.bay.global_transform, height_at)
+	world_life.add_distant_lights(self)
+	world_life.set_night_level(maxf(_night_level, 0.0))
 
 func height_at(x: float,z: float) -> float:
 	if mainland != null:
@@ -290,7 +311,7 @@ func weather_surface_materials() -> Array[ShaderMaterial]:
 	var surfaces := mainland.regional_roads.harbor_materials.duplicate()
 	surfaces.append_array(mainland.harbor_corridor.weather_materials)
 	surfaces.append_array(mainland.scenery.roadside_weather_materials)
-	if world_life != null:
+	if world_life != null and world_life.market_paving != null:
 		surfaces.append(world_life.market_paving)
 	if is_instance_valid(regional._scenery):
 		surfaces.append_array(regional._scenery.weather_surface_materials())
@@ -312,6 +333,7 @@ func set_night_level(level: float) -> void:
 	for glass: ShaderMaterial in town_glazing:
 		glass.set_shader_parameter("evening", level)
 	mainland.scenery.set_night_level(level)
+	mainland.scenery.get_node("InlandDistricts").set_night_level(level)
 	mainland.harbor_corridor.set_night_level(level)
 	if is_instance_valid(regional._scenery):
 		regional._scenery.set_evening(level * .86)
@@ -331,6 +353,8 @@ func set_dusk(enabled: bool) -> void:
 func set_sea_sun_direction(direction: Vector3) -> void:
 	if _sea_material != null:
 		_sea_material.set_shader_parameter(&"sea_sun_direction", direction)
+	if mainland != null and mainland.scenery != null and mainland.scenery._east != null:
+		mainland.scenery._east.set_sun_direction(direction)
 
 func _ocean() -> void:
 	var sea := MeshInstance3D.new()

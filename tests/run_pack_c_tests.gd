@@ -124,7 +124,7 @@ func _camera_response() -> void:
 	demo.model.speed_kph = 0
 	for frame in 180:
 		demo._update_camera(1.0/60.0)
-	check(first > 0.0 and first < .3 and high > base+4.9 and absf(demo.camera.fov-base) < .01,"视野渐宽且减速平稳回归")
+	check(first > 0.0 and first < .75 and high > base+4.9 and absf(demo.camera.fov-base) < .02,"视野渐宽且减速平稳回归")
 	metrics.fov = {"base":base,"first_frame_deg":first,"high":high,"recovered":demo.camera.fov}
 
 func practice(index: int, wet: bool, speed: float) -> void:

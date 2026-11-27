@@ -166,7 +166,11 @@ func step(camera: Camera3D, night: float, cloud: float, sun: Vector3, third_pers
 		_finish.set_shader_parameter("visor_travel", _travel)
 		_finish.set_shader_parameter("visor_wind", wind)
 		_finish.set_shader_parameter("visor_crossflow", crossflow)
-	var blur := peaks.z * smoothstep(65, 210, speed_kph)
+	var speed_blur := smoothstep(52.0, 168.0, speed_kph)
+	# 淡入区抑制低速下不可见的采样，追尾视角保留较晚的起效速度。
+	var response := smoothstep(55.0, 64.0, speed_kph) * 1.12 if not third_person \
+		else smoothstep(65.0, 79.0, speed_kph)
+	var blur := minf(1.0, peaks.z * speed_blur * response)
 	if blur != _blur:
 		_finish.set_shader_parameter("speed_blur", blur)
 		_blur = blur

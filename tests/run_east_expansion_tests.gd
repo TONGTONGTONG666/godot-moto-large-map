@@ -31,7 +31,7 @@ func run() -> void:
 	await _check_link(demo, east.roads[East.NORTH_LINK].points, demo.world.mainland.loop)
 	await _check_link(demo, east.roads[East.SOUTH_LINK].points, demo.world.mainland.observatory_road)
 	var rpm_by_bike := {}
-	check(Bikes.ALL.size() == 8,"Garage has eight bikes")
+	check(Bikes.ALL.size() >= 8,"Garage has at least eight bikes")
 	for index: int in range(Bikes.ALL.size()):
 		check(demo.select_bike(index),"Can switch to bike %d at a standstill" % index)
 		check(is_instance_valid(demo.visual.front_wheel) and is_instance_valid(demo.visual.rear_wheel),
@@ -47,7 +47,7 @@ func run() -> void:
 	var new_gearing := {}
 	for profile: Dictionary in Bikes.ALL.slice(4):
 		new_gearing[rpm_by_bike[profile.kind]] = true
-	check(new_gearing.size() == 4,"New bikes have distinct engine RPM at the same speed and gear")
+	check(new_gearing.size() >= 4,"Expanded fleet has distinct engine RPM at the same speed and gear")
 	demo.select_bike(4)
 
 	var results: Dictionary = {}

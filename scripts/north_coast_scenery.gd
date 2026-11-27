@@ -30,6 +30,7 @@ var _cables: Array[MeshInstance3D] = []
 var _beacon: Node3D
 var _windsock: Node3D
 var _clock := 0.0
+var _salt_office: Node3D
 
 func build(world: Node3D, land: Node3D, props: Node3D) -> void:
 	_world = world
@@ -83,6 +84,13 @@ func set_night_level(level: float) -> void:
 		lamp.light_energy = _lights[lamp] * level
 		lamp.visible = level > 0.0
 
+func add_vignettes(life: Node3D) -> void:
+	life.add_saltworks(_salt_office.global_transform, North.QUAY_WALL_FACE,
+		North.QUAY_HEIGHT, _world.height_at)
+	life.add_distant_light(_salt_office.to_global(Vector3(2.08, 1.71, 2.38)), life.LampKind.WINDOW, .85)
+	for lamp: Light3D in _lights:
+		life.add_distant_light(lamp.global_position, life.LampKind.STREET, .87)
+
 func _track_night_lamp(lamp: Light3D) -> void:
 	_lights[lamp] = lamp.light_energy
 	lamp.light_energy = 0.0
@@ -118,6 +126,7 @@ func _saltworks() -> void:
 		_track(Vector2(x,-507),Vector2(x,-472),1.8,"salt_berm",.073)
 
 	var hut := _frame("SaltworksOffice",Vector2(1376,-538),0.0)
+	_salt_office = hut
 	var frame := hut.transform
 	_wall(hut,Vector3(0,1.45,0),Vector3(8.1,3.25,4.45),CREAM)
 	_roof(frame,8.9,4.95,3.14,.69,STEEL)

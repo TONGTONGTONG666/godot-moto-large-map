@@ -170,8 +170,8 @@ func wrist_position(index: int) -> Vector3:
 func eye_position() -> Vector3:
 	return cockpit_eye + _head_shift
 
-func gaze_yaw() -> float:
-	return _gaze
+func gaze_yaw(road_yaw: float) -> float:
+	return clampf(road_yaw * 1.32 + _gaze * .52, -.27, .27)
 
 func _fit_cockpit_eye(profile: Dictionary) -> void:
 	cockpit_eye = Vector3(0.0, float(profile.get("eye_height", 1.52)) + .018, .230)

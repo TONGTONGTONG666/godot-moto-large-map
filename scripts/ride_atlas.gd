@@ -24,6 +24,7 @@ const RIDES := [
 
 signal requested_close
 signal requested_route(target: Dictionary)
+signal requested_fast_travel(target: Dictionary)
 signal requested_trip(title: String, stops: Array[Dictionary])
 signal requested_clear
 signal requested_weather
@@ -89,10 +90,15 @@ func setup(world: Node3D, tour: Tour, town: Town, events: Events, speed_traps: S
 		if index == Events.TOUR:
 			continue
 		var course: Dictionary = events.courses[index]
-		_add({"title": Events.EVENT_NAMES[index], "at": course.points[0], "category": 3,
-			"hint": Events.EVENT_HINTS[index], "minzoom": .23, "event_index": index})
+		var points: PackedVector3Array = course.points
+		var forward := points[mini(2, points.size() - 1)] - points[0] if points.size() > 1 else Vector3.RIGHT
+		_add({"title": Events.EVENT_NAMES[index], "at": points[0], "category": 3,
+			"yaw": atan2(-forward.x, -forward.z), "hint": Events.EVENT_HINTS[index],
+			"minzoom": .23, "event_index": index})
 	for spot: Dictionary in speed_traps.locations:
+		var forward: Vector3 = spot.gate.forward
 		_add({"title": spot.title, "at": spot.gate.position, "category": 4,
+			"yaw": atan2(-forward.x, -forward.z),
 			"hint": "单向测速 · 铜 / 银 / 金  %d / %d / %d km/h" % [spot.goals.x, spot.goals.y, spot.goals.z],
 			"minzoom": .26})
 	for terminal: Dictionary in terminals:
@@ -173,6 +179,7 @@ func handle_input(event: InputEvent) -> void:
 		match key:
 			KEY_M, KEY_ESCAPE, KEY_BACKSPACE: requested_close.emit()
 			KEY_ENTER, KEY_KP_ENTER: _confirm()
+			KEY_T: _fast_travel()
 			KEY_X, KEY_DELETE: requested_clear.emit()
 			KEY_Y, KEY_HOME: _recenter()
 			KEY_O: _overview()
@@ -392,6 +399,11 @@ func _confirm() -> void:
 		feedback = "把准星移到道路或地点上"
 		_redraw()
 
+func _fast_travel() -> void:
+	_update_candidate()
+	if trip_index < 0 and not candidate.is_empty():
+		requested_fast_travel.emit(candidate)
+
 func show_status(text: String) -> void:
 	feedback = text
 	_deselect_trip()
@@ -447,16 +459,18 @@ func _draw() -> void:
 	_wrap(Vector2(x,y+94),detail,width,14,2)
 	_button(Rect2(x,y+138,width,38),"A   %s" % ("开始骑行路线" if trip_index >= 0 else "导航到这里"),
 		_confirm,not candidate.is_empty() or trip_index >= 0)
-	draw_line(Vector2(x,y+199),Vector2(x+width,y+199),LINE)
+	var travel_enabled := trip_index < 0 and not candidate.is_empty()
+	_button(Rect2(x,y+184,width,38),"T   快速旅行直达",_fast_travel,travel_enabled,false,travel_enabled)
+	draw_line(Vector2(x,y+238),Vector2(x+width,y+238),LINE)
 	if filter_index == 5 and not _city_stations.is_empty():
-		_label(Vector2(x,y+228),"十字键 ↑↓ 快速查看载客站",16,TEXT)
+		_label(Vector2(x,y+263),"十字键 ↑↓ 快速查看载客站",16,TEXT)
 		for index: int in _city_stations.size():
-			var bounds := Rect2(x,y+243+38*index,width,32)
+			var bounds := Rect2(x,y+276+35*index,width,30)
 			_button(bounds,_city_stations[index].title,func(): _show_city_station(index),_city_index == index)
 	else:
-		_label(Vector2(x,y+228),"推荐骑行路线",17,TEXT)
+		_label(Vector2(x,y+263),"推荐骑行路线",17,TEXT)
 		for index: int in RIDES.size():
-			var bounds := Rect2(x,y+243+55*index,width,47)
+			var bounds := Rect2(x,y+276+52*index,width,44)
 			_button(bounds,RIDES[index].title,func(): _select_trip(index),trip_index == index, true)
 			_label(bounds.position+Vector2(13,39),RIDES[index].tag,12,MUTED)
 	var current := ""
@@ -466,27 +480,30 @@ func _draw() -> void:
 		current = "导航中 · "+nav.destination.title
 	elif nav != null and not nav.result.is_empty():
 		current = nav.result
-	if not current.is_empty() and _panel_bounds.size.y >= 482:
-		_wrap(Vector2(x,y+435),current,width,14,2)
-	if nav != null and nav.active() and _panel_bounds.size.y >= 530:
-		_button(Rect2(x,y+478,width,34),"X   取消导航",func(): requested_clear.emit())
+	if not current.is_empty() and _panel_bounds.size.y >= 514:
+		_wrap(Vector2(x,y+472),current,width,14,2)
+	if nav != null and nav.active() and _panel_bounds.size.y >= 554:
+		_button(Rect2(x,y+514,width,34),"X   取消导航",func(): requested_clear.emit())
 	var footer := size.y-84.0
 	draw_rect(Rect2(24,footer,size.x-48,1),LINE)
 	_label(Vector2(27,footer+29),"左摇杆 选点   右摇杆 ↑↓ 缩放   A 导航   B 返回   LB / RB 筛选   Y 回到车位   R3 全图   X 取消导航",15,TEXT)
-	_label(Vector2(27,footer+54),"键鼠  ·  WASD / 方向键 选点   滚轮 缩放   按住右键 拖图   Enter 导航   M 返回   Q / E 筛选",13,MUTED)
-	_label(Vector2(size.x-520,footer+54),"高速",13,Chart.HIGHWAY_INK)
-	_label(Vector2(size.x-471,footer+54),"国道",13,Chart.ARTERIAL_INK)
-	_label(Vector2(size.x-421,footer+54),"⬡ 载客站",13,Chart.COLORS[5])
+	_label(Vector2(27,footer+54),"键鼠  ·  WASD / 方向键 选点   滚轮 缩放   按住右键 拖图   Enter 导航   T 快速旅行   M 返回   Q / E 筛选",13,MUTED)
+	_label(Vector2(size.x-322,footer+74),"高速",13,Chart.HIGHWAY_INK)
+	_label(Vector2(size.x-273,footer+74),"国道",13,Chart.ARTERIAL_INK)
+	_label(Vector2(size.x-223,footer+74),"⬡ 载客站",13,Chart.COLORS[5])
 	if not weather_label.is_empty():
 		_button(Rect2(size.x-327,footer+21,300,37),
 			"Start / F2   "+weather_label, func(): requested_weather.emit())
 
-func _button(bounds: Rect2, title: String, action: Callable, highlighted: bool = false, two_lines: bool = false) -> void:
+func _button(bounds: Rect2, title: String, action: Callable, highlighted: bool = false,
+		two_lines: bool = false, enabled: bool = true) -> void:
 	var color := Color("#20443f") if highlighted else Color("#1d313c")
 	draw_rect(bounds,color)
 	draw_rect(bounds, ACCENT if highlighted else LINE, false, 1.0)
-	_label(bounds.position+Vector2(13,21 if two_lines else bounds.size.y*.5+6),title,14,ACCENT if highlighted else TEXT)
-	_buttons.append({"bounds": bounds, "action": action})
+	var tint := ACCENT if highlighted else (TEXT if enabled else MUTED)
+	_label(bounds.position+Vector2(13,21 if two_lines else bounds.size.y*.5+6),title,14,tint)
+	if enabled:
+		_buttons.append({"bounds": bounds, "action": action})
 
 func _label(at: Vector2, label: String, pixels: int, tint: Color) -> void:
 	draw_string(_font,at,label,HORIZONTAL_ALIGNMENT_LEFT,-1,pixels,tint)

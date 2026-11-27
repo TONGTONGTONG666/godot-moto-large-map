@@ -54,6 +54,17 @@ func _ready() -> void:
 			_loop_file("res://assets/audio/%s_rev.wav" % family),
 		]
 
+func _process(_delta: float) -> void:
+	var suspended := stream_paused
+	if (high != null and high.stream_paused != suspended) \
+			or (_drive != null and _drive.stream_paused != suspended):
+		if not _model.is_empty():
+			AudioServer.lock()
+			_sync_layer_pause(suspended)
+			AudioServer.unlock()
+		else:
+			_sync_layer_pause(suspended)
+
 func _loop_file(path: String) -> AudioStreamWAV:
 	var wav: AudioStreamWAV
 	if FileAccess.file_exists(path):
@@ -147,6 +158,9 @@ func set_suspended(suspended: bool) -> void:
 
 func _set_playback_paused(suspended: bool) -> void:
 	stream_paused = suspended
+	_sync_layer_pause(suspended)
+
+func _sync_layer_pause(suspended: bool) -> void:
 	if high != null:
 		high.stream_paused = suspended
 	if _drive != null:

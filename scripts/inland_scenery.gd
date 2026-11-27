@@ -3,6 +3,8 @@ extends Node3D
 const Inland = preload("res://scripts/inland_routes.gd")
 const LightProp = preload("res://scripts/roadside_obstacle.gd")
 const RiverShader = preload("res://assets/coast/inland_river.gdshader")
+const RiverBed = preload("res://assets/surfaces/aerial_rocks_02_color.jpg")
+const MILL_CAFE := Vector2(1231, -171)
 const STEEL := Color("#3f5255")
 const PLASTER := Color("#b7ac96")
 const STONE := Color("#858477")
@@ -19,6 +21,8 @@ var _land: Node3D
 var _props: Node3D
 var _layout: Inland
 var _batches: Dictionary = {}
+var _river_material: ShaderMaterial
+var _market_lamps := PackedVector3Array()
 
 func build(world: Node3D, land: Node3D, props: Node3D) -> void:
 	_world = world
@@ -37,6 +41,22 @@ func build(world: Node3D, land: Node3D, props: Node3D) -> void:
 	if DisplayServer.get_name() != "headless":
 		_planting()
 
+func set_night_level(level: float) -> void:
+	_river_material.set_shader_parameter(&"night_reflection", level)
+
+func add_vignette(life: Node3D) -> void:
+	var cafe := Transform3D(Basis(Vector3.UP, -PI * .5), _ground(MILL_CAFE))
+	life.add_mill_market(_world.global_transform * cafe, _bay("mill_market"), _world.height_at)
+	for at: Vector3 in _market_lamps:
+		life.add_distant_light(_world.to_global(at), life.LampKind.STREET, .76)
+	for child: Node3D in _props.get_children().filter(func(node): return node is Node3D):
+		if not Rect2(1227, -193, 25, 80).has_point(Vector2(child.position.x, child.position.z)):
+			continue
+		for window: Node in child.get_children():
+			if window is MeshInstance3D and window.material_override == _props._window_glass:
+				life.add_distant_light(child.to_global(window.position + Vector3.BACK * .09),
+					life.LampKind.WINDOW, .67)
+
 func _town() -> void:
 	var center := _bay("mill_market")
 	_apron(Vector2(center.x-5.0,center.z-10.0),Vector2(center.x-5.0,center.z+10.0),13.0)
@@ -44,7 +64,7 @@ func _town() -> void:
 	_apron(Vector2(1210.0,-192.0),Vector2(1212.0,-144.0),2.8)
 	for house: Array in [
 		[Vector2(1229,-187),11.4,9.5,Color("#cfb99a"),CLAY,"石磨粮行"],
-		[Vector2(1231,-171),12.6,9.0,Color("#bfc3a8"),STEEL,"河谷咖啡"],
+		[MILL_CAFE,12.6,9.0,Color("#bfc3a8"),STEEL,"河谷咖啡"],
 		[Vector2(1230,-154),11.0,8.2,Color("#d6c3a9"),CLAY,""],
 		[Vector2(1231,-138),12.4,9.1,Color("#b0b4a5"),GREEN,"石磨邮局"],
 		[Vector2(1233,-118),13.2,10.3,Color("#b9a38a"),INK,""],
@@ -56,7 +76,7 @@ func _town() -> void:
 	_props._market_stall(Vector2(center.x-8.0,center.z+4.3),GREEN,"果蔬")
 	_repair_shop()
 	for z: float in [-188.0,-165.0,-140.0,-115.0]:
-		_street_light(Vector2(1223.1+(z+188.0)*.045,z))
+		_market_lamps.append(_street_light(Vector2(1223.1+(z+188.0)*.045,z)))
 	var plinth := _ground(Vector2(1197,-172))
 	var wheel := CylinderMesh.new()
 	wheel.height = .46
@@ -222,11 +242,12 @@ func _river_water() -> void:
 			surface.add_vertex(corners[vertex])
 		distance = next
 	surface.generate_tangents()
-	var material := ShaderMaterial.new()
-	material.shader = RiverShader
+	_river_material = ShaderMaterial.new()
+	_river_material.shader = RiverShader
+	_river_material.set_shader_parameter(&"pebble_bed", RiverBed)
 	var water: MeshInstance3D = _props._mesh(self,surface.commit(),Vector3.ZERO,STEEL)
 	water.name = "WillowRiver"
-	water.material_override = material
+	water.material_override = _river_material
 	water.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 func _water_side(points: PackedVector3Array, index: int) -> Vector3:
@@ -426,12 +447,14 @@ func _board(at: Vector2, yaw: float, text: String, paint: Color, width: float) -
 	_place(sign.transform,Vector3(0,2.14,0),Vector3(width,.73,.115),paint)
 	_props._label(sign,Vector3(0,2.15,.073),0.0,text,.0095)
 
-func _street_light(at: Vector2) -> void:
+func _street_light(at: Vector2) -> Vector3:
 	var base := _ground(at)
 	_box_at(base+Vector3.UP*2.12,Vector3(.095,4.24,.095),STEEL)
 	_box_at(base+Vector3(-.33,4.18,0),Vector3(.73,.104,.101),STEEL)
 	_box_at(base+Vector3(-.63,4.10,0),Vector3(.29,.12,.31),PLASTER)
-	_props.register_night_lamp(_props._lamp(self,base+Vector3(-.63,4.0,0),Color("#ffd6a0"),1.67,15.0,false))
+	var bulb := base + Vector3(-.63, 4.0, 0)
+	_props.register_night_lamp(_props._lamp(self,bulb,Color("#ffd6a0"),1.67,15.0,false))
+	return bulb
 
 func _bench(frame: Transform3D, at: Vector3) -> void:
 	for x: float in [-.89,.89]:

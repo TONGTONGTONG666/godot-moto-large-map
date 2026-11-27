@@ -12,6 +12,13 @@ static func read(path := PATH) -> Dictionary:
 			return values
 	return {}
 
+static func fpv_mode(values: Dictionary, mode_count: int) -> int:
+	var value: Variant = values.get("fpv_mode", 0)
+	if value is int or value is float:
+		if value >= 0 and value < mode_count and value == floorf(float(value)):
+			return int(value)
+	return 0
+
 static func update(values: Dictionary, path := PATH) -> Error:
 	var merged := read(path)
 	merged.merge(values, true)

@@ -38,6 +38,9 @@ const CAPE_NIGHT_STATION := 63.0
 const CAPE_DISPLAY_PAINT := "#bd8139"
 const REVERSE_LIMIT_KPH := 5.0
 const REVERSE_ENGAGE_KPH := 1.5
+const FPV_MODES := ["地平线稳态", "真实压弯", "水平锁定"]
+const FPV_ROLL_SCALES := [0.24, 0.48, 0.0]
+const FPV_SPRING_RATE := 14.0
 var SPAWN: Vector3 = Vector3.ZERO
 var spawn_yaw: float = -.18
 var collision_response = CollisionResponse.new()
@@ -67,6 +70,10 @@ var passenger: Rider
 var camera: Camera3D
 var _chase_offset := 0.0
 var _chase_velocity := 0.0
+var fpv_mode := 0
+var _fpv_g_offset: Vector3 = Vector3.ZERO
+var _fpv_g_vel: Vector3 = Vector3.ZERO
+var _fpv_fov_kick: float = 0.0
 var hud: Control
 var engine_audio: AudioStreamPlayer
 var surface_audio: Node
@@ -271,6 +278,7 @@ func _ready() -> void:
 	atlas.station_preview = _station_preview
 	atlas.requested_close.connect(close_overlay)
 	atlas.requested_route.connect(_set_atlas_route)
+	atlas.requested_fast_travel.connect(_fast_travel_to)
 	atlas.requested_trip.connect(_set_atlas_trip)
 	atlas.requested_clear.connect(_clear_atlas_route)
 	atlas.requested_weather.connect(cycle_weather)
@@ -311,6 +319,7 @@ func _ready() -> void:
 
 func _load_calibration() -> void:
 	var saved := Preferences.read(preferences_path)
+	fpv_mode = Preferences.fpv_mode(saved, FPV_MODES.size())
 	var style := cinema_grade.resolve(saved.get("cinema_style", "imax"))
 	cinema_grade.select(maxi(0, style))
 	weather_clock.set_cinema_bias(CinemaGrade.LIGHTING[cinema_grade.index])
@@ -356,6 +365,10 @@ func _input(event: InputEvent) -> void:
 		if event.pressed and not event.echo:
 			if key == KEY_F7:
 				cycle_cinema_style(-1 if event.shift_pressed else 1)
+				get_viewport().set_input_as_handled()
+				return
+			if key == KEY_F12:
+				cycle_fpv_mode()
 				get_viewport().set_input_as_handled()
 				return
 			var action: String = {KEY_E: "up", KEY_Q: "down", KEY_V: "camera", KEY_R: "reset", KEY_ESCAPE: "pause", KEY_M: "atlas", KEY_F10: "sound", KEY_TAB: "garage", KEY_F9: "ghost", KEY_F8: "retry", KEY_F11: "workshop_route", KEY_F3: "mirrors", KEY_F6: "city", KEY_F5: "event", KEY_F4: "next_event", KEY_F2: "weather"}.get(key, "")
@@ -895,25 +908,47 @@ func cycle_passenger_offer() -> bool:
 func _update_camera(delta: float, snap: bool = false) -> void:
 	var yaw: float = bike.rotation.y
 	var blend := 1.0 if snap else 1.0 - exp(-delta * 3.0)
-	var speed_view := smoothstep(20.0, 155.0, absf(_signed_speed_kph()))
+	var speed_kph := absf(_signed_speed_kph())
+	var speed_view := smoothstep(20.0, 155.0, speed_kph)
 	var shift_kick := smoothstep(0.0, .14, model.shift_pulse)
+	var longitudinal_g := dynamics.forward_acceleration / Dynamics.GRAVITY
+	var previous_kick := _fpv_fov_kick
 	if snap:
 		_chase_offset = 0.0
 		_chase_velocity = 0.0
+		_reset_fpv_camera()
 	if not third_person:
-		# Follow the sprung chassis for position. The rider's gaze counters some
-		# of its tilt so the road stays easy to read while leaning or lifting.
-		camera.global_position = rider.to_global(rider.eye_position()) - Vector3.UP * dynamics.road_heave * .65
+		var offset := Vector3.ZERO
+		if not snap:
+			var lateral_g := tan(motion.lean)
+			var corner := smoothstep(0.0, .72, absf(lateral_g)) * smoothstep(6.0, 33.0, speed_kph)
+			var acceleration := smoothstep(0.0, .58, longitudinal_g)
+			var braking := smoothstep(0.0, .88, -longitudinal_g)
+			var target := Vector3(-signf(lateral_g) * .055 * corner,
+				-.010 * corner - .012 * smoothstep(.005, .09, dynamics.landing_travel),
+				.048 * acceleration - .040 * braking)
+			# 三轴使用同一个临界阻尼解析步进，镜头在低帧率下也能平稳回位。
+			var error := _fpv_g_offset - target
+			var momentum := _fpv_g_vel + error * FPV_SPRING_RATE
+			var damping := exp(-delta * FPV_SPRING_RATE)
+			_fpv_g_offset = target + (error + momentum * delta) * damping
+			_fpv_g_vel = (_fpv_g_vel - momentum * FPV_SPRING_RATE * delta) * damping
+			offset = _fpv_g_offset + Vector3.BACK * (.012 * shift_kick)
+			var kick := minf(1.6, acceleration * 1.1 + shift_kick * 1.6) * smoothstep(18.0, 50.0, speed_kph)
+			_fpv_fov_kick = lerpf(_fpv_fov_kick, kick, 1.0 - exp(-delta * 22.0))
+		camera.global_position = rider.to_global(rider.eye_position()) - Vector3.UP * dynamics.road_heave * .65 \
+			+ bike.global_basis * offset
 		var target_pitch := rider.cockpit_pitch + dynamics.road_pitch * .86 + stunt.pitch * .70 \
 			+ dynamics.dive * .45 - dynamics.landing_travel * .46 - shift_kick * .009
 		camera.rotation = Vector3(lerp_angle(camera.rotation.x, target_pitch, 1.0 if snap else 1.0 - exp(-delta * 10.0)),
-			yaw + dynamics.look_yaw + rider.gaze_yaw() * .37 + stunt.slip * .53, motion.lean * .51)
-		camera.fov = lerpf(camera.fov, lerpf(75.0, 80.0, speed_view), blend)
+			yaw + rider.gaze_yaw(dynamics.look_yaw) + stunt.slip * .53, motion.lean * FPV_ROLL_SCALES[fpv_mode])
+		var base_fov := lerpf(74.0, 85.0, smoothstep(18.0, 165.0, speed_kph))
+		camera.fov = base_fov if snap else \
+			lerpf(camera.fov - previous_kick, base_fov, blend) + _fpv_fov_kick
 	else:
 		var aim: Vector3 = visual.global_position + Vector3.UP * 1.09
 		var offset: float = -smoothstep(.06, .5, stunt.pitch) * .59 + stunt.slip * .68 + motion.lean * .12
 		var shoulder: float = .31-motion.lean*.40
-		var longitudinal_g := dynamics.forward_acceleration / Dynamics.GRAVITY
 		var target_offset := .28 * smoothstep(0.0, .55, longitudinal_g) \
 			- .20 * smoothstep(0.0, .8, -longitudinal_g)
 		# 临界阻尼的解析步进，保证低帧率下也能平稳回位。
@@ -932,12 +967,17 @@ func _update_camera(delta: float, snap: bool = false) -> void:
 			desired = hit.position + hit.normal * 0.2
 		camera.position = desired if snap else camera.position.lerp(desired, 1.0 - exp(-delta * 8.0))
 		var apex := clampf(dynamics.look_yaw * .9 + motion.lean * .22, -.23, .23) \
-			* smoothstep(12.0, 42.0, absf(_signed_speed_kph()))
+			* smoothstep(12.0, 42.0, speed_kph)
 		var look_forward := (-bike.global_basis.z).rotated(Vector3.UP, apex)
 		camera.look_at(aim + look_forward * lerpf(1.37, 3.10, speed_view), Vector3.UP)
 		camera.fov = lerpf(camera.fov, lerpf(61.0,68.0,speed_view), blend)
 	if snap:
 		camera.reset_physics_interpolation()
+
+func _reset_fpv_camera() -> void:
+	_fpv_g_offset = Vector3.ZERO
+	_fpv_g_vel = Vector3.ZERO
+	_fpv_fov_kick = 0.0
 
 func _build_rider() -> void:
 	visual.install_ride_cockpit()
@@ -1005,6 +1045,8 @@ func _place_bike(at: Vector3, yaw: float) -> void:
 		prop.restore()
 	if camera != null:
 		_update_camera(1.0, true)
+	else:
+		_reset_fpv_camera()
 	navigation.refresh(at)
 
 func _sync_island_ground(x: float) -> void:
@@ -1199,6 +1241,13 @@ func set_cinema_style(id_or_index: Variant) -> bool:
 func cycle_cinema_style(direction := 1) -> void:
 	set_cinema_style(posmod(cinema_grade.index + direction, CinemaGrade.NAMES.size()))
 
+func cycle_fpv_mode() -> void:
+	fpv_mode = (fpv_mode + 1) % FPV_MODES.size()
+	var error := Preferences.update({"fpv_mode": fpv_mode}, preferences_path)
+	if error != OK:
+		push_warning("第一人称模式偏好写入失败 · %s" % error_string(error))
+	_notify("第一人称视角 · %s (F12)" % FPV_MODES[fpv_mode])
+
 func _can_ride() -> bool:
 	return not paused and not _overlay_active and (testing or get_window().has_focus())
 
@@ -1334,6 +1383,45 @@ func _set_atlas_route(target: Dictionary) -> void:
 		close_overlay()
 	else:
 		atlas.show_status("这个位置暂无连通道路，请选附近公路")
+
+func _fast_travel_to(target: Dictionary) -> void:
+	if not passenger_jobs.trip.is_empty() or ride_event.active:
+		atlas.show_status("请先完成当前行程或挑战，再使用快速旅行")
+		return
+	var at: Vector3 = target.at
+	var access: PackedVector3Array = target.get("access", PackedVector3Array())
+	var forward := Vector3.ZERO
+	if access.size() >= 2:
+		var arrival := access.size() - 1
+		# 栈台等架空路面高于地形时，沿进场通道退到贴地入口。
+		while arrival > 0:
+			var point := access[arrival]
+			if point.y <= world.height_at(point.x, point.z) + .08:
+				break
+			arrival -= 1
+		at = access[arrival]
+		forward = (at - access[arrival - 1] if arrival > 0 else access[1] - at).slide(Vector3.UP).normalized()
+	if forward.is_zero_approx() and not target.has("yaw"):
+		var snap: Dictionary = target.get("snap", {})
+		if not snap.is_empty():
+			var route: Dictionary = world.routes[snap.road]
+			var points: PackedVector3Array = route.points
+			var index: int = world.mainland.nearest_index(points, Vector2(at.x, at.z))
+			forward = (points[mini(index + 1, points.size() - 1)] - points[maxi(index - 1, 0)]) \
+				.slide(Vector3.UP).normalized()
+			var heading := -bike.basis.z
+			if snap.one_way:
+				heading = Vector3.UP.cross(at - points[index])
+			if forward.dot(heading) < 0.0:
+				forward = -forward
+		if forward.is_zero_approx():
+			var recovery: Transform3D = world.mainland.road_recovery(at, -bike.basis.z)
+			forward = -recovery.basis.z
+	var yaw := float(target.get("yaw", atan2(-forward.x, -forward.z)))
+	at.y = world.height_at(at.x, at.z) + .17
+	_place_bike(at, yaw)
+	close_overlay()
+	_notify("快速旅行已抵达 · %s" % target.title)
 
 func _set_atlas_trip(title: String, stops: Array[Dictionary]) -> void:
 	if ride_event.active:
