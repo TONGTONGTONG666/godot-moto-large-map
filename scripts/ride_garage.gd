@@ -5,15 +5,19 @@ signal requested_equip(index: int)
 signal requested_purchase(index: int)
 signal requested_paint(index: int, id: String)
 signal requested_upgrade(index: int, key: String)
+signal requested_custom_style(index: int, slot: String, value: String)
+signal requested_tune(index: int, final_scale: float, suspension_stiff: float)
 signal requested_test_route
 signal requested_redeem(code: String)
 signal preview_profile_changed(profile: Dictionary)
 signal preview_throttle_changed(value: float)
 
-enum View { BROWSE, PURCHASE, PAINT, UPGRADE, REDEEM }
+enum View { BROWSE, PURCHASE, PAINT, UPGRADE, REDEEM, TUNE }
 
 const Profiles = preload("res://scripts/bike_profiles.gd")
 const Visual = preload("res://scripts/detailed_bike.gd")
+const Economy = preload("res://scripts/ride_economy.gd")
+const Model = preload("res://scripts/control_model.gd")
 const STUDIO_FLOOR = preload("res://assets/garage/studio_floor.gdshader")
 
 const ACCENT := Color("#63dccb")
@@ -31,6 +35,15 @@ const REPEAT_INTERVAL := 0.16
 const FILTERS := ["全部", "已拥有", "入门 · < $6,000", "进阶 · $6,000–9,999",
 	"高阶 · $10,000–14,999", "旗舰 · $15,000+"]
 const UPGRADE_KEYS := ["tires", "brakes", "engine"]
+const WORKSHOP_TABS := [View.PAINT, View.UPGRADE, View.TUNE]
+const WORKSHOP_TITLES := ["喷漆", "改装", "深改调校"]
+const TUNE_ROWS := [
+	["custom_livery", "涂装拉花"],
+	["custom_rim_paint", "轮毂撞色"],
+	["exhaust_tone", "排气声浪"],
+	["final_drive_scale", "变速箱齿比"],
+	["suspension_stiff", "悬挂软硬"],
+]
 const KEYPAD := ["1", "2", "3", "4", "5", "6", "7", "8", "9", "⌫", "0", "提交"]
 const CODE_LIMIT := 16
 const KIND_LABELS := {
@@ -94,6 +107,11 @@ var _joy_device := -1
 var _preview_trigger := 0.0
 var _preview_key_held := false
 var _preview_throttle := 0.0
+var _tune_draft: Dictionary
+var _tune_saved: Dictionary
+var _tune_summary: Label
+var _tune_nudges: Array[Button]
+var _return_from_tune := View.BROWSE
 
 var _font := SystemFont.new()
 var _bold := SystemFont.new()
@@ -184,9 +202,13 @@ func refresh_economy(message: String) -> void:
 		return
 	if _view == View.PURCHASE and _owns(_selected_index):
 		_view = View.BROWSE
+	if _view == View.TUNE:
+		_reset_tune_draft()
 	_update_roster()
 	_update_specs()
 	_sync_preview_paint()
+	if _view == View.TUNE:
+		_reveal_choice.call_deferred()
 	preview_profile_changed.emit(_effective(_selected_index))
 
 func set_test_route(bike_name: String) -> void:
@@ -208,7 +230,7 @@ func handle_input(event: InputEvent) -> bool:
 			JOY_AXIS_LEFT_Y:
 				var previous := _left_stick.y
 				_left_stick.y = event.axis_value
-				if _view in [View.PAINT, View.UPGRADE, View.REDEEM] and absf(previous) < STICK_ENGAGE \
+				if (_view in WORKSHOP_TABS or _view == View.REDEEM) and absf(previous) < STICK_ENGAGE \
 						and absf(_left_stick.y) >= STICK_ENGAGE:
 					_vertical(1 if _left_stick.y > 0.0 else -1, 0)
 			JOY_AXIS_RIGHT_X:
@@ -244,6 +266,8 @@ func handle_input(event: InputEvent) -> bool:
 					_shoulder(1)
 				JOY_BUTTON_Y:
 					_workshop_shortcut()
+				JOY_BUTTON_LEFT_STICK:
+					_tune_shortcut()
 				JOY_BUTTON_X:
 					_redeem_shortcut()
 				JOY_BUTTON_RIGHT_STICK:
@@ -289,6 +313,11 @@ func _handle_key(event: InputEventKey) -> bool:
 		KEY_Y:
 			if event.pressed and not event.echo:
 				_workshop_shortcut()
+		KEY_T:
+			if _view not in WORKSHOP_TABS and _view != View.BROWSE:
+				return false
+			if event.pressed and not event.echo:
+				_tune_shortcut()
 		KEY_X:
 			if event.pressed and not event.echo:
 				_redeem_shortcut()
@@ -456,18 +485,21 @@ func _horizontal(direction: int) -> void:
 	match _view:
 		View.BROWSE: _step(direction)
 		View.PAINT, View.UPGRADE: _cycle_workshop()
+		View.TUNE: _adjust_tune(_choice, direction)
 		View.REDEEM: _choose(_choice - _choice % 3 + posmod(_choice % 3 + direction, 3))
 
 func _vertical(direction: int, pixels: int) -> void:
 	match _view:
 		View.BROWSE: _scroll_specs(direction * pixels)
-		View.PAINT, View.UPGRADE:
+		View.PAINT, View.UPGRADE, View.TUNE:
 			if not _choices.is_empty():
 				_choose(posmod(_choice + direction, _choices.size()))
 		View.REDEEM: _choose(posmod(_choice + direction * 3, KEYPAD.size()))
 
 func _shoulder(direction: int) -> void:
-	if _view in [View.PAINT, View.UPGRADE]:
+	if _view == View.TUNE:
+		_set_view(View.UPGRADE if direction < 0 else View.PAINT)
+	elif _view in [View.PAINT, View.UPGRADE]:
 		_cycle_workshop()
 	elif _view == View.BROWSE:
 		for step: int in range(1, FILTERS.size()):
@@ -514,6 +546,11 @@ func _scroll_specs(pixels: int) -> void:
 		_comparison.scroll_vertical += pixels
 
 func _set_view(next: View) -> void:
+	if next == View.TUNE and (economy == null or not _owns(_selected_index) or _awaiting_decision):
+		return
+	var restore_audition := _view == View.TUNE and next != View.TUNE
+	if next == View.TUNE and _view != View.TUNE:
+		_return_from_tune = _view
 	_view = next
 	_choice = 0
 	_message = ""
@@ -526,9 +563,13 @@ func _set_view(next: View) -> void:
 				break
 	elif next == View.REDEEM:
 		_code = ""
+	elif next == View.TUNE:
+		_reset_tune_draft()
 	_update_roster()
 	_update_specs()
 	_sync_preview_paint()
+	if restore_audition:
+		preview_profile_changed.emit(_effective(_selected_index))
 	if not _equip.disabled:
 		_equip.grab_focus()
 
@@ -536,10 +577,16 @@ func _cycle_workshop() -> void:
 	_set_view(View.UPGRADE if _view == View.PAINT else View.PAINT)
 
 func _workshop_shortcut() -> void:
-	if _view in [View.PAINT, View.UPGRADE]:
+	if _view in WORKSHOP_TABS:
 		_set_view(View.BROWSE)
 	elif _view == View.BROWSE and economy != null and _owns(_selected_index):
 		_set_view(View.PAINT)
+
+func _tune_shortcut() -> void:
+	if _view == View.TUNE:
+		_set_view(_return_from_tune)
+	elif _view in WORKSHOP_TABS or _view == View.BROWSE:
+		_set_view(View.TUNE)
 
 func _redeem_shortcut() -> void:
 	if _view == View.REDEEM:
@@ -612,19 +659,75 @@ func _confirm_action() -> void:
 			var key: String = UPGRADE_KEYS[_choice]
 			if requested_upgrade.has_connections() and _owns(index) and _transaction(index, int(economy.upgrade_cost(selected, key))):
 				requested_upgrade.emit(index, key)
+		View.TUNE:
+			_confirm_tune()
 		View.REDEEM:
 			if requested_redeem.has_connections() and not _code.is_empty():
 				_awaiting_decision = true
 				_update_action()
 				requested_redeem.emit(_code)
 
+func _reset_tune_draft() -> void:
+	_tune_saved = _effective(_selected_index)
+	_tune_draft = _tune_saved.duplicate()
+
+func _adjust_tune(index: int, direction: int) -> void:
+	if _view != View.TUNE or _awaiting_decision:
+		return
+	_choice = index
+	var slot: String = TUNE_ROWS[index][0]
+	if Economy.CUSTOM_STYLES.has(slot):
+		var options: Array = Economy.CUSTOM_STYLES[slot]
+		var next := posmod(_style_option_index(slot) + direction, options.size())
+		_tune_draft[slot] = options[next].id
+		_sync_preview_paint()
+		if slot == "exhaust_tone":
+			preview_profile_changed.emit(_tune_draft.duplicate())
+	else:
+		var limits := Economy.FINAL_DRIVE_RANGE if slot == "final_drive_scale" else Economy.SUSPENSION_RANGE
+		var step := .01 if slot == "final_drive_scale" else .05
+		_tune_draft[slot] = clampf(snappedf(float(_tune_draft[slot]) + direction * step, .01),
+			snappedf(limits.x, .01), snappedf(limits.y, .01))
+	_message = ""
+	_update_action()
+	_reveal_choice.call_deferred()
+
+func _style_option_index(slot: String) -> int:
+	var options: Array = Economy.CUSTOM_STYLES[slot]
+	for index: int in options.size():
+		if options[index].id == _tune_draft[slot]:
+			return index
+	return 0
+
+func _confirm_tune() -> void:
+	var index := _selected_index
+	var profile := Profiles.ALL[index]
+	var slot: String = TUNE_ROWS[_choice][0]
+	_awaiting_decision = true
+	_update_action()
+	if Economy.CUSTOM_STYLES.has(slot):
+		var value: String = _tune_draft[slot]
+		if requested_custom_style.has_connections():
+			requested_custom_style.emit(index, slot, value)
+		else:
+			refresh_economy(economy.set_custom_style(profile, slot, value))
+	else:
+		var final_scale: float = _tune_draft.final_drive_scale
+		var stiffness: float = _tune_draft.suspension_stiff
+		if requested_tune.has_connections():
+			requested_tune.emit(index, final_scale, stiffness)
+		else:
+			refresh_economy(economy.set_tune(profile, final_scale, stiffness))
+
 func _sync_preview_paint() -> void:
 	if _preview == null or _preview_index != _selected_index:
 		return
-	var paint := str(_effective(_selected_index).get("custom_paint", ""))
+	var spec := _tune_draft if _view == View.TUNE else _effective(_selected_index)
+	var paint := str(spec.get("custom_paint", ""))
 	if _view == View.PAINT and _choice < economy.PAINTS.size():
 		paint = str(economy.PAINTS[_choice].color)
 	_preview.set_paint(paint)
+	_preview.apply_custom_style(spec)
 	_draw_studio()
 
 func _reset_view(immediate: bool = false) -> void:
@@ -858,6 +961,8 @@ func _update_specs() -> void:
 	else:
 		_selection_info.text = "免费车型"
 	_choices.clear()
+	_tune_nudges.clear()
+	_tune_summary = null
 	_code_display = null
 	for child in _metrics.get_children():
 		_metrics.remove_child(child)
@@ -915,14 +1020,16 @@ func _build_action_panel() -> void:
 			var price := _price(_selected_index)
 			_add_hint(panel, "车辆售价  %s" % _money(price))
 			_add_hint(panel, "钱包余额  %s" % _money(int(economy.balance)))
-		View.PAINT, View.UPGRADE:
+		View.PAINT, View.UPGRADE, View.TUNE:
 			var tabs := _row(_metrics, 8)
-			for mode: View in [View.PAINT, View.UPGRADE]:
-				var tab := _button(tabs, "喷漆" if mode == View.PAINT else "改装", 0, 34, mode == _view)
+			for index: int in WORKSHOP_TABS.size():
+				var mode: View = WORKSHOP_TABS[index]
+				var tab := _button(tabs, WORKSHOP_TITLES[index], 0, 34, mode == _view)
 				tab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 				if mode != _view:
 					tab.pressed.connect(_set_view.bind(mode))
-			_add_hint(_metrics, "LB / RB  切换  ·  ↑↓  选择")
+			_add_hint(_metrics, "T / L3 返回 · ↑↓ 选择 · ←→ 调节" if _view == View.TUNE
+				else "LB / RB 切换 · ↑↓ 选择 · T / L3 深改")
 			if _view == View.PAINT:
 				var current: String = economy.paint_id(profile)
 				for paint: Dictionary in economy.PAINTS:
@@ -935,7 +1042,7 @@ func _build_action_panel() -> void:
 					row.add_child(sample)
 					var label := str(paint.title) + ("  ·  当前" if paint.id == current else "")
 					_add_choice(row, label, 34)
-			else:
+			elif _view == View.UPGRADE:
 				for key: String in UPGRADE_KEYS:
 					var item: Dictionary = economy.UPGRADES[key]
 					var level: int = economy.upgrade_level(profile, key)
@@ -944,6 +1051,8 @@ func _build_action_panel() -> void:
 					_add_choice(section, "%s  %d/%d  ·  %s" % [item.title, level, int(economy.MAX_LEVEL),
 						_money(amount) if amount > 0 else "满级"], 38)
 					_add_hint(section, item.description)
+			else:
+				_build_tune_panel()
 			_reveal_choice.call_deferred()
 		View.REDEEM:
 			var panel := _section("兑换码")
@@ -962,6 +1071,65 @@ func _add_hint(parent: Control, text: String) -> void:
 	var hint := _label(parent, text, 13, MUTED, _font)
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
+func _build_tune_panel() -> void:
+	for index: int in TUNE_ROWS.size():
+		var row := _row(_metrics, 5)
+		var previous := _button(row, "‹", 34, 34)
+		previous.pressed.connect(_adjust_tune.bind(index, -1))
+		_add_choice(row, "", 34)
+		var next := _button(row, "›", 34, 34)
+		next.pressed.connect(_adjust_tune.bind(index, 1))
+		_tune_nudges.append_array([previous, next])
+	_add_hint(_metrics, "齿比  极速 ↔ 加速    悬挂  舒适 ↔ 赛道")
+	_tune_summary = _label(_metrics, "", 13, MUTED, _font)
+	_tune_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+
+func _update_tune_summary() -> void:
+	var profile := Profiles.ALL[_selected_index]
+	var final_scale: float = _tune_draft.final_drive_scale
+	var stiffness: float = _tune_draft.suspension_stiff
+	var ratios: Array = profile.get("ratios", Model.RATIOS)
+	var radius := float(profile.get("rolling_radius", 0.0))
+	if radius <= 0.0:
+		radius = float(profile.get("tire_radius", .31))
+	var top_speed: float = float(profile.redline) * TAU / 60.0 * radius * 3.6 \
+		/ (float(ratios.back()) * float(profile.final) * final_scale)
+	var thrust_to_weight: float = float(_tune_saved.torque) * float(ratios[1]) * float(profile.final) \
+		* final_scale / (radius * float(profile.mass) * 9.80665)
+	var stock_compliance := float(profile.suspension)
+	var compliance := Economy.tuned_suspension(stock_compliance, stiffness)
+	var support := "原厂支撑" if is_equal_approx(stiffness, 1.0) else (
+		"压弯支撑更强" if stiffness > 1.0 else "颠簸过滤更柔和")
+	if not is_equal_approx(stiffness, 1.0) and is_equal_approx(compliance, stock_compliance):
+		support = "悬挂顺应度已到边界"
+	_tune_summary.text = "最高挡红线约 %.0f km/h · 车辆限速 %.0f km/h\n1 挡理论峰值推重比 %.2f\n%s · 悬挂顺应度 %.0f%%" % [
+		top_speed, float(profile.limit), thrust_to_weight, support, compliance * 100.0,
+	]
+
+func _update_tune_action() -> void:
+	for index: int in TUNE_ROWS.size():
+		var slot: String = TUNE_ROWS[index][0]
+		var title: String = TUNE_ROWS[index][1]
+		var value := "×%.2f" % float(_tune_draft[slot]) if not Economy.CUSTOM_STYLES.has(slot) else \
+			str(Economy.CUSTOM_STYLES[slot][_style_option_index(slot)].title)
+		_choices[index].text = "%s · %s" % [title, value]
+	_update_tune_summary()
+	var slot: String = TUNE_ROWS[_choice][0]
+	if Economy.CUSTOM_STYLES.has(slot):
+		var option: Dictionary = Economy.CUSTOM_STYLES[slot][_style_option_index(slot)]
+		if option.id == _tune_saved[slot]:
+			_equip.text = "当前风格"
+			_equip.disabled = true
+		elif option.cost == 0:
+			_equip.text = "A   恢复原厂 · 免费"
+		else:
+			_price_action("A   应用风格", option.cost)
+	else:
+		var changed := not is_equal_approx(_tune_draft.final_drive_scale, _tune_saved.final_drive_scale) \
+			or not is_equal_approx(_tune_draft.suspension_stiff, _tune_saved.suspension_stiff)
+		_equip.text = "A   保存齿比与悬挂 · 免费" if changed else "当前调校"
+		_equip.disabled = not changed
+
 func _add_choice(parent: Control, text: String, height: int) -> void:
 	var index := _choices.size()
 	var choice := _button(parent, text, 0, height)
@@ -979,6 +1147,8 @@ func _update_action() -> void:
 	for index: int in _choices.size():
 		_choices[index].set_pressed_no_signal(index == _choice)
 		_choices[index].disabled = _awaiting_decision
+	for button: Button in _tune_nudges:
+		button.disabled = _awaiting_decision
 	_status.text = _message
 	_status.visible = not _message.is_empty()
 	_equip.disabled = _awaiting_decision
@@ -1006,6 +1176,8 @@ func _update_action() -> void:
 		View.UPGRADE:
 			var key: String = UPGRADE_KEYS[_choice]
 			_price_action("A   升级%s" % economy.UPGRADES[key].title, int(economy.upgrade_cost(selected, key)), "已满级")
+		View.TUNE:
+			_update_tune_action()
 		View.REDEEM:
 			_code_display.text = _code if not _code.is_empty() else "—"
 			_equip.text = "X / Enter   提交兑换码"

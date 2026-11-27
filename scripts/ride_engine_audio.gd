@@ -12,6 +12,11 @@ const MODEL_TUNING := {
 	"yamaha_mt07": {"family": "twin", "blend_rpm": Vector2(2200.0, 6400.0), "drive_gain": 0.61},
 	"honda_crf1100l": {"family": "twin", "blend_rpm": Vector2(1900.0, 5700.0), "drive_gain": 0.45},
 }
+const EXHAUST_MIX := {
+	"stock": Vector3.ZERO,
+	"titanium": Vector3(-2.5, 4.5, -1.0),
+	"deep_twin": Vector3(3.8, -4.2, 4.8),
+}
 var high: AudioStreamPlayer
 var redline: float = 10500.0
 var character_pitch: float = 1.0
@@ -25,6 +30,7 @@ var _mix_rpm: float = IDLE_RPM
 var _mix_load: float = 0.0
 var _suspended: bool = false
 var _family := "twin"
+var _exhaust_mix := Vector3.ZERO
 var _shift: AudioStreamPlayer
 var _exhaust: AudioStreamPlayer
 var _shift_up: AudioStreamWAV
@@ -95,6 +101,7 @@ func configure(profile: Dictionary) -> void:
 	var suspended := _suspended or stream_paused
 	reset_transients()
 	_family = profile.get("sound", "twin")
+	_exhaust_mix = EXHAUST_MIX.get(str(profile.get("exhaust_tone", "stock")), Vector3.ZERO)
 	stop()
 	high.stop()
 	if _drive != null:
@@ -207,7 +214,7 @@ func _update_burble(rpm: float, throttle: float, delta: float) -> void:
 	_pop_delay -= delta
 	if _pop_delay <= 0.0:
 		_exhaust.pitch_scale = BURBLE_PITCH[_family] * _variation.randf_range(.94, 1.06)
-		_exhaust.volume_db = _pop_gain
+		_exhaust.volume_db = _pop_gain + _exhaust_mix.z * .5
 		_exhaust.play()
 		_pops_left -= 1
 		_pop_gain -= 2.7
@@ -253,12 +260,12 @@ func update_engine(rpm: float, throttle: float, delta: float, rider_throttle: fl
 	var smooth: float = 1.0 - exp(-delta * 22.0)
 	pitch_scale = lerpf(pitch_scale, clampf(rpm / 1400.0 * character_pitch, 0.65, 3.3), smooth)
 	high.pitch_scale = lerpf(high.pitch_scale, clampf(rpm / rev_anchor * character_pitch, 0.48, 3.4), smooth)
-	volume_db = lerpf(volume_db, db + linear_to_db(maxf(0.005, sqrt(1.0 - blend))), smooth)
-	high.volume_db = lerpf(high.volume_db, db + linear_to_db(maxf(0.005, sqrt(blend))), smooth)
+	volume_db = lerpf(volume_db, db + linear_to_db(maxf(0.005, sqrt(1.0 - blend))) + _exhaust_mix.x, smooth)
+	high.volume_db = lerpf(high.volume_db, db + linear_to_db(maxf(0.005, sqrt(blend))) + _exhaust_mix.y, smooth)
 	if _catalog_character != Vector2.ZERO:
 		var presence := _catalog_character.y * lerpf(.28, .85, clampf(throttle, 0.0, 1.0))
 		_drive.pitch_scale = lerpf(_drive.pitch_scale, clampf(rpm / PULSE_REFERENCE_RPM, .28, 5.4), smooth)
-		_drive.volume_db = lerpf(_drive.volume_db, db + linear_to_db(maxf(.005, presence)), smooth)
+		_drive.volume_db = lerpf(_drive.volume_db, db + linear_to_db(maxf(.005, presence)) + _exhaust_mix.z, smooth)
 
 static func _pulse_loop(family: String) -> AudioStreamWAV:
 	# One 720-degree cycle at 3000 RPM. The recording layers supply intake and exhaust texture.
@@ -296,9 +303,9 @@ func _update_model_mix(rpm: float, throttle: float, delta: float) -> void:
 	pitch_scale = pitch
 	high.pitch_scale = pitch
 	_drive.pitch_scale = pitch
-	volume_linear = gain * (1.0 - rev)
-	high.volume_linear = gain * maxf(rev, 0.0001)
-	_drive.volume_linear = gain * maxf(drive, 0.0001)
+	volume_linear = gain * (1.0 - rev) * db_to_linear(_exhaust_mix.x)
+	high.volume_linear = gain * maxf(rev, 0.0001) * db_to_linear(_exhaust_mix.y)
+	_drive.volume_linear = gain * maxf(drive, 0.0001) * db_to_linear(_exhaust_mix.z)
 	AudioServer.unlock()
 
 func _exit_tree() -> void:

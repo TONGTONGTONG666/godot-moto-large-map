@@ -14,6 +14,9 @@ const LIGHT_CULL_RADIUS := LIGHT_RANGE + 150.0
 const LIGHT_CULL_STEP := 95.0
 const LIGHT_BUFFER_STRIDE := 16
 const DECK_TOP := .602
+const MEET_TWILIGHT := .035
+const MEET_RANGE := 75.0
+const GUEST_CHEER_TIME := 1.65
 const WAKE_SHADER := """
 shader_type spatial;
 render_mode unshaded, blend_mix, cull_disabled, depth_draw_never, shadows_disabled;
@@ -34,7 +37,7 @@ void fragment() {
 }
 """
 
-enum GuestPose { WATCHING, CAMERA, SEATED }
+enum GuestPose { WATCHING, CAMERA, SEATED, CHATTING }
 enum LampKind { STREET, WINDOW, BEACON, NEON }
 
 class Boat:
@@ -50,6 +53,7 @@ class Guest:
 	var rig: TrafficArt.Person
 	var pose: GuestPose
 	var phase: float
+	var cheer_until := -1.0
 
 class MooredBoat:
 	var hull: MeshInstance3D
@@ -59,6 +63,7 @@ class MooredBoat:
 var _boats: Array[Boat] = []
 var _moored_boats: Array[MooredBoat] = []
 var _guests: Array[Guest] = []
+var _night_meets: Array[Node3D] = []
 var _distant_buffer := PackedFloat32Array()
 var _distant_lights: MultiMeshInstance3D
 var _distant_finish: ShaderMaterial
@@ -95,6 +100,7 @@ func add_lookout(frame: Transform3D, deck_y: float) -> void:
 	_guest(site, Vector3(18.77, deck_y + .033, -6.50), -PI * .5, GuestPose.CAMERA, 2)
 	_guest(site, Vector3(18.73, deck_y + .033, 10.70), -PI * .5 + .23, GuestPose.WATCHING, 5)
 	_mesh(site, "LookoutFurniture", furniture.bake(), Vector3.ZERO, 155.0)
+	_add_night_meet(site, Vector3(15.2, deck_y + .022, -5.7))
 
 func add_market(plaza: Node3D, moto_store: Transform3D) -> void:
 	var site := _site("TownMarketVignette", plaza.global_transform)
@@ -168,6 +174,60 @@ func add_mirror_reservoir(pier: Transform3D, lake: Vector2, radii: Vector2, wate
 	for index: int in 3:
 		var berth := lake + Vector2(radii.x * .908 + index * 4.0, -17.0 + index * 10.5)
 		_moor(camp, berth, waterline, -.58 + index * .48, ["#c86a46", "#41a39e", "#d5ac53"][index], .76)
+	_add_night_meet(camp, Vector3(25.0, 0, 12.0), height_at)
+
+func is_night_meet_near(at: Vector3) -> bool:
+	for meet: Node3D in _night_meets:
+		if meet.is_visible_in_tree() and meet.global_position.distance_squared_to(at) <= MEET_RANGE * MEET_RANGE:
+			return true
+	return false
+
+func cheer_nearby(at: Vector3, radius: float) -> int:
+	var count := 0
+	for guest: Guest in _guests:
+		if not guest.rig.body.is_visible_in_tree() or guest.rig.body.global_position.distance_squared_to(at) > radius * radius:
+			continue
+		guest.cheer_until = _clock + GUEST_CHEER_TIME
+		count += 1
+	return count
+
+func _add_night_meet(site: Node3D, at: Vector3, height_at := Callable()) -> void:
+	var meet := Node3D.new()
+	meet.name = "NightBikeMeet"
+	meet.position = _floor_at(site, at, height_at) if height_at.is_valid() else at
+	meet.visible = _twilight > 0.0
+	site.add_child(meet)
+	_night_meets.append(meet)
+	for index: int in 3:
+		var parked := Node3D.new()
+		parked.name = "MeetBike%d" % index
+		parked.position = Vector3(.78, .012, (index - 1) * 1.85)
+		meet.add_child(parked)
+		if height_at.is_valid():
+			parked.position = _floor_at(meet, parked.position, height_at)
+			var along := _floor_at(meet, parked.position + Vector3.RIGHT * .75, height_at) \
+				- _floor_at(meet, parked.position - Vector3.RIGHT * .75, height_at)
+			parked.rotation.z = atan2(along.y, along.x)
+		var kit := TrafficArt.FixtureMesh.new()
+		var glow := ["#f5a553", "#72c9ff", "#73e3d4"][index] as String
+		_parked_motorcycle(kit, Vector3.ZERO, -PI * .5 + (.09 - index * .09),
+			["#aa533b", "#254e78", "#247871"][index], glow)
+		_mesh(parked, "ModifiedMotorcycle", kit.bake(), Vector3.ZERO, 135.0)
+	for index: int in 2:
+		var spot := Vector3(-1.00, .012, -.86 + index * 1.66)
+		if height_at.is_valid():
+			spot = _floor_at(meet, spot, height_at)
+		_guest(meet, spot, .30 if index == 0 else PI - .32, GuestPose.CHATTING, index + 4)
+	var warm := Vector3(.54, 0, -1.65)
+	var blue := Vector3(.54, 0, 1.34)
+	if height_at.is_valid():
+		warm = _floor_at(meet, warm, height_at)
+		blue = _floor_at(meet, blue, height_at)
+	for entry: Array in [[warm, "#ffb465"], [blue, "#73c7ff"]]:
+		var floor_point: Vector3 = entry[0]
+		var light := _spill(meet, floor_point + Vector3.UP * .24, entry[1], 3.15, .68)
+		light.light_energy = .68 * _twilight
+		light.visible = _twilight > 0.0
 
 func add_yun_view(frame: Transform3D) -> void:
 	var site := _site("YunLookoutVignette", frame)
@@ -771,7 +831,7 @@ func _umbrella(kit: TrafficArt.FixtureMesh, at: Vector3, stripe: StandardMateria
 		solids[index].generate_normals()
 		kit.add(solids[index].commit(), Transform3D.IDENTITY, stripe if index == 0 else ivory)
 
-func _parked_motorcycle(kit: TrafficArt.FixtureMesh, at: Vector3, yaw: float, paint: String) -> void:
+func _parked_motorcycle(kit: TrafficArt.FixtureMesh, at: Vector3, yaw: float, paint: String, trim := "") -> void:
 	var frame := Transform3D(Basis(Vector3.UP, yaw) * Basis(Vector3.BACK, .111), at + Vector3.UP * .031)
 	var rubber := _finish("#222729", .88)
 	var steel := _finish("#818d90", .35, .72)
@@ -788,9 +848,13 @@ func _parked_motorcycle(kit: TrafficArt.FixtureMesh, at: Vector3, yaw: float, pa
 	_form(kit, _bulb_mesh, frame * Vector3(0, .73, -.22), Vector3(.44, .39, .82), body, frame.basis)
 	_form(kit, _box_mesh, frame * Vector3(0, .76, .33), Vector3(.34, .10, .67), rubber, frame.basis)
 	_form(kit, _bulb_mesh, frame * Vector3(0, .86, -.55), Vector3(.24, .23, .13),
-		_finish("#d7d9c8", .22), frame.basis)
+		_finish("#d7d9c8", .22) if trim.is_empty() else _glow("#e0f1ff", 2.4), frame.basis)
 	_form(kit, _box_mesh, frame * Vector3(0, .74, .69), Vector3(.16, .062, .046),
-		_finish("#a84143", .30), frame.basis)
+		_finish("#a84143", .30) if trim.is_empty() else _glow("#f55d53", 1.65), frame.basis)
+	if not trim.is_empty():
+		for side: float in [-1.0, 1.0]:
+			_form(kit, _box_mesh, frame * Vector3(side * .15, .49, .05), Vector3(.035, .047, .78),
+				_glow(trim, 2.1), frame.basis)
 
 func _guest(site: Node3D, at: Vector3, yaw: float, pose: GuestPose, style: int) -> void:
 	var guest := Guest.new()
@@ -829,14 +893,30 @@ func _pose_guest(guest: Guest) -> void:
 	var lean := sin(time * 1.73) * .022
 	figure.set_bone_pose_rotation(PersonModel.CHEST, Quaternion.from_euler(Vector3(lean, turn * .059, lean * .52)))
 	figure.set_bone_pose_rotation(PersonModel.HEAD, Quaternion.from_euler(Vector3(lean * 1.65, turn * .14, -.024)))
+	var shoulder := Quaternion.IDENTITY
+	var elbow := Quaternion.IDENTITY
 	match guest.pose:
 		GuestPose.CAMERA:
-			figure.set_bone_pose_rotation(PersonModel.RIGHT_SHOULDER,
-				Quaternion.from_euler(Vector3(1.17 + lean, -.13, -.20)))
-			figure.set_bone_pose_rotation(PersonModel.RIGHT_ELBOW, Quaternion(Vector3.RIGHT, .87 + turn * .053))
+			shoulder = Quaternion.from_euler(Vector3(1.17 + lean, -.13, -.20))
+			elbow = Quaternion(Vector3.RIGHT, .87 + turn * .053)
 		GuestPose.SEATED:
-			figure.set_bone_pose_rotation(PersonModel.RIGHT_ELBOW, Quaternion(Vector3.RIGHT, 1.20 + turn * .24))
+			shoulder = Quaternion(Vector3.RIGHT, .12)
+			elbow = Quaternion(Vector3.RIGHT, 1.20 + turn * .24)
 			figure.set_bone_pose_rotation(PersonModel.LEFT_ELBOW, Quaternion(Vector3.RIGHT, 1.14))
+		GuestPose.CHATTING:
+			shoulder = Quaternion.from_euler(Vector3(.31 + .15 * sin(time * 1.2), -.10, -.25))
+			elbow = Quaternion(Vector3.RIGHT, .75 + .26 * turn)
+	var seated := guest.pose == GuestPose.SEATED
+	figure.position.y = -.425 if seated else 0.0
+	if guest.cheer_until > _clock:
+		var elapsed := GUEST_CHEER_TIME - (guest.cheer_until - _clock)
+		var blend := smoothstep(0.0, .21, elapsed) * (1.0 - smoothstep(1.10, GUEST_CHEER_TIME, elapsed))
+		shoulder = shoulder.slerp(Quaternion.from_euler(Vector3(.96, -.19, -.82 + sin(elapsed * 15.0) * .21)), blend)
+		elbow = elbow.slerp(Quaternion(Vector3.RIGHT, .91), blend)
+		if not seated:
+			figure.position.y = sin(PI * minf(elapsed / .44, 1.0)) * .12
+	figure.set_bone_pose_rotation(PersonModel.RIGHT_SHOULDER, shoulder)
+	figure.set_bone_pose_rotation(PersonModel.RIGHT_ELBOW, elbow)
 
 func _festoon(site: Node3D, start: Vector3, end: Vector3, sag: float) -> void:
 	var kit := TrafficArt.FixtureMesh.new()
@@ -904,7 +984,9 @@ func _spill(parent: Node3D, at: Vector3, tint: String, distance: float, energy: 
 	return light
 
 func set_night_level(level: float) -> void:
-	_twilight = smoothstep(.035, .82, level)
+	_twilight = smoothstep(MEET_TWILIGHT, .82, level)
+	for meet: Node3D in _night_meets:
+		meet.visible = _twilight > 0.0
 	for material: StandardMaterial3D in _glows:
 		material.emission_energy_multiplier = _glows[material] * _twilight
 	for light: OmniLight3D in _lights:
@@ -942,7 +1024,7 @@ func _process(delta: float) -> void:
 		return
 	_guest_tick = fposmod(_guest_tick, .045)
 	for guest: Guest in _guests:
-		if guest.rig.body.global_position.distance_squared_to(eye) < GUEST_RANGE * GUEST_RANGE:
+		if guest.rig.body.is_visible_in_tree() and guest.rig.body.global_position.distance_squared_to(eye) < GUEST_RANGE * GUEST_RANGE:
 			_pose_guest(guest)
 
 func _site(label: String, frame: Transform3D) -> Node3D:
@@ -967,7 +1049,7 @@ func _glow(tint: String, energy: float) -> StandardMaterial3D:
 	var material := _finish(tint, .24)
 	material.emission_enabled = true
 	material.emission = Color(tint)
-	material.emission_energy_multiplier = 0.0
+	material.emission_energy_multiplier = energy * _twilight
 	_glows[material] = energy
 	return material
 

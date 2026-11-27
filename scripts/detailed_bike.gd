@@ -42,6 +42,15 @@ const HEADLAMP_FINISHES := [
 ]
 const TAIL_RUNNING_ENERGY := .48
 const BRAKE_ENERGY := 3.2
+const LIVERY_SHADER := preload("res://assets/models/bike_custom_livery.gdshader")
+const LIVERY_PATTERNS := {"twin_stripe": 1, "carbon": 2, "neon_edge": 3}
+const RIM_STYLES := {
+	"gold": [Color("#876126"), Color("#dcaf5e"), Color("#54424c")],
+	"crimson": [Color("#9e2338"), Color("#ed6375"), Color("#4c5968")],
+	"cyan": [Color("#168798"), Color("#55dfed"), Color("#6c4d35")],
+	"stealth": [Color("#24282f"), Color("#bc2939"), Color("#84343c")],
+}
+enum RimPart { RIM, EDGE, CONTRAST, RIM_WITH_EDGE }
 var imported: Node3D
 var front_tire: Vector2
 var rear_tire: Vector2
@@ -67,6 +76,10 @@ var _steer_at_rest: Basis
 var _steering_axis := Vector3.UP
 var _grips: Array[Node3D]
 var _paint_slots: Array[Array]
+var _rim_slots: Array[Array]
+var _paint_color := ""
+var _livery_pattern := 0
+var _rim_style := ""
 var _tail_lenses: Array[StandardMaterial3D]
 var _headlamps: Dictionary[StandardMaterial3D, float]
 var _light_levels := Vector2.ZERO
@@ -166,6 +179,7 @@ func _ready() -> void:
 	if model_path == SPORT_CONTACT:
 		ApexCockpit.mount(front, dial, _grips)
 	set_paint(str(profile.get("custom_paint", "")))
+	apply_custom_style(profile)
 
 func _mount_foot_controls(category: String, generated: bool) -> void:
 	var hardware: Dictionary[Material, SurfaceTool] = {}
@@ -291,11 +305,13 @@ func _add_street_tank_wear() -> void:
 			continue
 		var factory: StandardMaterial3D = stock.duplicate()
 		var custom: StandardMaterial3D = slot[3].duplicate()
-		var using_custom: bool = part.get_surface_override_material(0) == slot[3]
 		if street_cockpit.add_tank_wear(part, factory, custom):
 			slot[2] = factory
 			slot[3] = custom
-			part.set_surface_override_material(0, custom if using_custom else null)
+			if _livery_pattern == 0:
+				part.set_surface_override_material(0, null if _paint_color.is_empty() else custom)
+			else:
+				_refresh_body_paint()
 		break
 
 func _prepare_finishes(imported_category: String) -> void:
@@ -308,10 +324,10 @@ func _prepare_finishes(imported_category: String) -> void:
 				Color("#272d2f"), .06, .68, Street650Cockpit.SurfaceDetail.STIPPLE))
 			continue
 		if piece.material_override != null:
-			_prepare_surface(piece, -1, piece.material_override as StandardMaterial3D, imported_category, finishes)
+			_prepare_surface(piece, -1, piece.material_override, imported_category, finishes)
 		else:
 			for surface: int in piece.mesh.get_surface_count():
-				_prepare_surface(piece, surface, piece.get_active_material(surface) as StandardMaterial3D,
+				_prepare_surface(piece, surface, piece.get_active_material(surface),
 					imported_category, finishes)
 		for surface in piece.mesh.get_surface_count():
 			var material := piece.get_active_material(surface) as ShaderMaterial
@@ -331,9 +347,14 @@ func update_windscreen(rain: float, wet: float, speed: float, delta: float) -> v
 		if target == WET_SCREEN:
 			material.set_shader_parameter("rain_moisture_airflow_travel",Vector4(rain,moisture,airflow,_water_travel))
 
-func _prepare_surface(piece: MeshInstance3D, surface: int, source: StandardMaterial3D, imported_category: String,
+func _prepare_surface(piece: MeshInstance3D, surface: int, material: Material, imported_category: String,
 		finishes: Dictionary[StandardMaterial3D, Material]) -> void:
+	if material == null:
+		return
+	var rim_part := _rim_part(piece, material.resource_name)
+	var source := material as StandardMaterial3D
 	if source == null:
+		_record_rim_slot(piece, surface, rim_part)
 		return
 	var paintable := source.resource_name in PAINT_FINISHES
 	if not finishes.has(source):
@@ -371,7 +392,13 @@ func _prepare_surface(piece: MeshInstance3D, surface: int, source: StandardMater
 	if stock != source:
 		_set_finish(piece, surface, stock)
 	if paintable:
-		_paint_slots.append([piece, surface, stock, stock.duplicate()])
+		_paint_slots.append([piece, surface, stock, stock.duplicate(), null])
+	_record_rim_slot(piece, surface, rim_part)
+
+func _record_rim_slot(piece: MeshInstance3D, surface: int, rim_part: int) -> void:
+	if rim_part >= 0:
+		var original := piece.material_override if surface < 0 else piece.get_surface_override_material(surface)
+		_rim_slots.append([piece, surface, original, rim_part])
 
 func _set_finish(piece: MeshInstance3D, surface: int, finish: Material) -> void:
 	if surface < 0:
@@ -380,13 +407,96 @@ func _set_finish(piece: MeshInstance3D, surface: int, finish: Material) -> void:
 		piece.set_surface_override_material(surface, finish)
 
 func set_paint(paint: String) -> void:
+	_paint_color = paint
+	_refresh_body_paint()
+
+func apply_custom_style(spec: Dictionary) -> void:
+	var pattern: int = LIVERY_PATTERNS.get(str(spec.get("custom_livery", "")), 0)
+	if _livery_pattern != pattern:
+		_livery_pattern = pattern
+		_refresh_body_paint()
+	var rim := str(spec.get("custom_rim_paint", ""))
+	if not RIM_STYLES.has(rim):
+		rim = ""
+	if _rim_style == rim:
+		return
+	_rim_style = rim
+	var finishes: Array[Material] = []
+	if not rim.is_empty():
+		var colors: Array = RIM_STYLES[rim]
+		var satin := rim == "stealth"
+		finishes.assign([
+			BikeMaterials.hardware("轮毂", colors[0], .38 if satin else .64, .62 if satin else .35, 2),
+			BikeMaterials.hardware("轮缘", colors[1], .52, .33, 2),
+			BikeMaterials.hardware("制动与车架撞色", colors[2], .37, .48, 1),
+		])
+	for slot: Array in _rim_slots:
+		var finish: Material = slot[2]
+		if not finishes.is_empty():
+			finish = _rim_with_edge(slot[0], RIM_STYLES[rim], rim == "stealth") \
+				if slot[3] == RimPart.RIM_WITH_EDGE else finishes[slot[3]]
+		_set_finish(slot[0], slot[1], finish)
+
+func _rim_part(piece: MeshInstance3D, finish: String) -> int:
+	var is_wheel := front_wheel.is_ancestor_of(piece) or rear_wheel.is_ancestor_of(piece)
+	var label := finish.to_lower()
+	var part_name := str(piece.name).to_lower()
+	if is_wheel:
+		if label == "anodized rim":
+			return RimPart.RIM_WITH_EDGE
+		if label.contains("rim accent") or label in ["champagne anodised aluminium", "inlaid livery"] \
+				or part_name in ["accent", "rim_spoked_edge"]:
+			return RimPart.EDGE
+		if label.begins_with("wheel paint") or label == "graphite anodised aluminium" \
+				or part_name in ["frame", "castwheelspokes"]:
+			return RimPart.RIM
+		if label == "original brushed aluminium" and piece.get_aabb().size.length() > .40:
+			return RimPart.RIM
+	elif part_name.begins_with("brakecaliper") and label == "cast engine alloy" \
+			or label == "hard-coated fork and brake castings" or label.contains("frame") \
+			or label == "bead blasted engine alloy" and piece.get_parent() in [_front_hardware, _rear_hardware]:
+		return RimPart.CONTRAST
+	return -1
+
+func _rim_with_edge(piece: MeshInstance3D, colors: Array, satin: bool) -> ShaderMaterial:
+	var wheel := front_wheel if front_wheel.is_ancestor_of(piece) else rear_wheel
+	var local := wheel.global_transform.affine_inverse() * piece.global_transform
+	var size: Vector3 = (local * piece.get_aabb()).size
+	var finish := ShaderMaterial.new()
+	finish.shader = LIVERY_SHADER
+	finish.set_shader_parameter("part_to_bike", Projection(local))
+	finish.set_shader_parameter("pattern", 4)
+	finish.set_shader_parameter("rim_radius", maxf(size.y, size.z) * .5)
+	finish.set_shader_parameter("paint", colors[0])
+	finish.set_shader_parameter("rim_edge", colors[1])
+	finish.set_shader_parameter("paint_metallic", .38 if satin else .64)
+	finish.set_shader_parameter("paint_roughness", .62 if satin else .35)
+	return finish
+
+func _refresh_body_paint() -> void:
 	for slot: Array in _paint_slots:
 		var finish: StandardMaterial3D = slot[2]
-		if not paint.is_empty():
+		if not _paint_color.is_empty():
 			finish = slot[3]
-			finish.albedo_color = Color(paint)
+			finish.albedo_color = Color(_paint_color)
 			finish.albedo_texture = null
-		_set_finish(slot[0], slot[1], finish)
+		if _livery_pattern == 0:
+			_set_finish(slot[0], slot[1], finish)
+			continue
+		var piece: MeshInstance3D = slot[0]
+		var livery: ShaderMaterial = slot[4]
+		if livery == null:
+			livery = ShaderMaterial.new()
+			livery.shader = LIVERY_SHADER
+			livery.set_shader_parameter("part_to_bike", Projection(global_transform.affine_inverse() * piece.global_transform))
+			slot[4] = livery
+		livery.set_shader_parameter("pattern", _livery_pattern)
+		livery.set_shader_parameter("paint", finish.albedo_color)
+		livery.set_shader_parameter("use_factory_texture", finish.albedo_texture != null)
+		livery.set_shader_parameter("factory_texture", finish.albedo_texture)
+		livery.set_shader_parameter("paint_metallic", finish.metallic)
+		livery.set_shader_parameter("paint_roughness", finish.roughness)
+		_set_finish(piece, slot[1], livery)
 
 func set_lights(night_level: float, brake_level: float) -> void:
 	var levels := Vector2(clampf(night_level, 0.0, 1.0), clampf(brake_level, 0.0, 1.0))

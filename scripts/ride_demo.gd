@@ -39,6 +39,8 @@ const VisorFx = preload("res://scripts/ride_visor_fx.gd")
 const TunnelFx = preload("res://scripts/ride_tunnel_fx.gd")
 const PhotoMode = preload("res://scripts/ride_photo_mode.gd")
 const Radio = preload("res://scripts/ride_radio.gd")
+const StreetDuel = preload("res://scripts/ride_street_duel.gd")
+const StreetLife = preload("res://scripts/ride_street_life.gd")
 const CAPE_SAMPLE_STATION := 52.0
 const CAPE_WET_STATION := 115.0
 const CAPE_NIGHT_STATION := 63.0
@@ -138,10 +140,13 @@ var visor_fx: VisorFx
 var tunnel_fx: TunnelFx
 var photo_mode: PhotoMode
 var radio: Radio
+var street_duel: StreetDuel
+var street_life: StreetLife
 var _slipstream_strength := 0.0
 var _slipstream_active := false
 var _tunnel_cover := false
 var _rewind_active := false
+var _rumble_clock := 0.0
 var traffic_limit := 0
 var traffic_light := ""
 var _traffic_scan := 0.0
@@ -309,6 +314,8 @@ func _ready() -> void:
 	garage.requested_purchase.connect(_buy_bike)
 	garage.requested_paint.connect(_paint_bike)
 	garage.requested_upgrade.connect(_upgrade_bike)
+	garage.requested_custom_style.connect(_apply_custom_style)
+	garage.requested_tune.connect(_apply_tune)
 	garage.requested_test_route.connect(start_workshop_navigation)
 	garage.requested_redeem.connect(_redeem_code)
 	garage.preview_profile_changed.connect(_select_audition)
@@ -332,6 +339,14 @@ func _ready() -> void:
 	radio = Radio.new()
 	add_child(radio)
 	radio.set_muted(not sound_enabled or testing)
+	street_duel = StreetDuel.new()
+	add_child(street_duel)
+	street_duel.setup(world)
+	street_duel.set_sound_enabled(sound_enabled and not testing)
+	street_life = StreetLife.new()
+	add_child(street_life)
+	street_life.setup(world)
+	street_life.set_sound_enabled(sound_enabled and not testing)
 	_sync_audio_state(_can_ride())
 	_refresh_controller()
 	reset_bike()
@@ -416,6 +431,10 @@ func _input(event: InputEvent) -> void:
 				return
 			if key == KEY_N:
 				cycle_radio()
+				get_viewport().set_input_as_handled()
+				return
+			if key == KEY_H:
+				honk_or_challenge()
 				get_viewport().set_input_as_handled()
 				return
 			var action: String = {KEY_E: "up", KEY_Q: "down", KEY_V: "camera", KEY_R: "reset", KEY_ESCAPE: "pause", KEY_M: "atlas", KEY_F10: "sound", KEY_TAB: "garage", KEY_F9: "ghost", KEY_F8: "retry", KEY_F11: "workshop_route", KEY_F3: "mirrors", KEY_F6: "city", KEY_F5: "event", KEY_F4: "next_event", KEY_F2: "weather"}.get(key, "")
@@ -768,6 +787,25 @@ func _physics_process(delta: float) -> void:
 			"on_ground": dynamics.rear_contact.grounded and not out_of_bounds,
 			"in_reverse": _reversing,
 		})
+	if street_duel != null:
+		var duel_status := street_duel.step(delta, bike.position, -bike.basis.z, ride_speed,
+			free_ride and passenger_jobs.trip.is_empty() and not out_of_bounds)
+		if bool(duel_status.get("finished", false)):
+			var reward := int(duel_status.get("reward_usd", 0))
+			if reward > 0:
+				var duel_snapshot := economy._snapshot()
+				economy.balance = mini(Economy.CASH_LIMIT, economy.balance + reward)
+				economy._commit(duel_snapshot)
+			var duel_notice := str(duel_status.get("notice", ""))
+			if not duel_notice.is_empty():
+				_notify(duel_notice)
+	if street_life != null:
+		var life_state := street_life.step(delta, bike.position, ride_speed,
+			rad_to_deg(stunt.pitch), model.rpm / maxf(float(profile.redline), 1000.0),
+			absf(rad_to_deg(stunt.slip)), weather_clock.night_level)
+		var cheer := str(life_state.get("cheer_notice", ""))
+		if not cheer.is_empty():
+			_show_flow(cheer)
 	if not out_of_bounds and not _reversing and not ride_event.active and passenger_jobs.trip.is_empty():
 		rewind.record(delta, {
 			"pos": bike.position,
@@ -1378,6 +1416,21 @@ func cycle_radio() -> Dictionary:
 	_notify("电台 · %s (N 切台)" % str(info.get("title", "关闭")))
 	return info
 
+func honk_or_challenge() -> void:
+	if not _can_ride():
+		return
+	var forward := -bike.basis.z
+	if street_duel != null and not ride_event.active and passenger_jobs.trip.is_empty():
+		var duel_res := street_duel.trigger_horn_challenge(bike.position, forward)
+		if bool(duel_res.get("started", false)):
+			var duel_msg := str(duel_res.get("message", ""))
+			if not duel_msg.is_empty():
+				_notify(duel_msg)
+	if street_life != null:
+		var horn_res := street_life.trigger_horn(bike.position, forward)
+		if (street_duel == null or not street_duel.is_active()) and int(horn_res.get("yielded", 0)) > 0:
+			_show_flow("前车鸣笛避让")
+
 func _attach_exhaust_fx() -> void:
 	exhaust_fx = ExhaustFx.new()
 	visual.add_child(exhaust_fx)
@@ -1386,20 +1439,17 @@ func _attach_exhaust_fx() -> void:
 
 func _traffic_slipstream_nodes() -> Array:
 	var result: Array = []
-	if world == null:
-		return result
-	var town_traffic: Variant = world.get("town_traffic")
-	if town_traffic != null and "_cars" in town_traffic:
-		for car: Variant in town_traffic._cars:
-			if car != null and car.rig != null and is_instance_valid(car.rig.root):
-				result.append(car.rig.root)
-	var coast_traffic: Variant = world.get("traffic")
-	if coast_traffic != null and "cars" in coast_traffic:
-		for car_entry: Variant in coast_traffic.cars:
-			if car_entry is Dictionary:
-				var body: Variant = car_entry.get("body", car_entry.get("node"))
-				if body is Node3D and is_instance_valid(body):
-					result.append(body)
+	if world != null and world.town_traffic != null:
+		for car_entry: Dictionary in world.town_traffic.cars:
+			var body: Variant = car_entry.get("body")
+			if body is Node3D and is_instance_valid(body):
+				result.append(body)
+		if world.town_traffic.regional != null:
+			for car in world.town_traffic.regional._cars:
+				if car != null and car.rig != null and is_instance_valid(car.rig.body):
+					result.append(car.rig.body)
+	if street_duel != null:
+		result.append_array(street_duel.active_rival_nodes())
 	return result
 
 func _step_rewind_control(delta: float) -> bool:
@@ -1681,6 +1731,34 @@ func _upgrade_bike(index: int, key: String) -> void:
 			_mark_workshop_change(index)
 		garage.refresh_economy(message)
 
+func _apply_custom_style(index: int, slot: String, value: String) -> void:
+	if index >= 0 and index < Profiles.ALL.size():
+		var selected: Dictionary = Profiles.ALL[index]
+		var before := economy.custom_style_id(selected, slot)
+		var message := economy.set_custom_style(selected, slot, value)
+		if before != economy.custom_style_id(selected, slot) and index == bike_index:
+			profile = economy.effective_profile(selected)
+			if visual != null and visual.has_method("apply_custom_style"):
+				visual.apply_custom_style(profile)
+			if engine_audio != null:
+				engine_audio.configure(profile)
+		garage.refresh_economy(message)
+
+func _apply_tune(index: int, final_scale: float, suspension_stiff: float) -> void:
+	if index >= 0 and index < Profiles.ALL.size():
+		var selected: Dictionary = Profiles.ALL[index]
+		var before := economy.tune_values(selected)
+		var message := economy.set_tune(selected, final_scale, suspension_stiff)
+		var after := economy.tune_values(selected)
+		if not is_equal_approx(float(before.final_drive_scale), float(after.final_drive_scale)) \
+				or not is_equal_approx(float(before.suspension_stiff), float(after.suspension_stiff)):
+			if index == bike_index:
+				profile = economy.effective_profile(selected)
+				model.configure(profile)
+				motion.configure(profile)
+			_mark_workshop_change(index)
+		garage.refresh_economy(message)
+
 func _mark_workshop_change(index: int) -> void:
 	workshop_change = {"index":index, "name":Profiles.ALL[index].name}
 	rerun_offer = {}
@@ -1826,6 +1904,10 @@ func _sync_audio_state(can_ride: bool) -> void:
 		weather.set_sound_enabled(not suspend and not testing)
 	if radio != null:
 		radio.set_muted(not sound_enabled or testing or _overlay_active)
+	if street_duel != null:
+		street_duel.set_sound_enabled(not suspend and not testing)
+	if street_life != null:
+		street_life.set_sound_enabled(not suspend and not testing)
 	if suspend:
 		ride_event.stop_audio()
 
@@ -1844,20 +1926,34 @@ func _update_skill_chain(delta: float, old_position: Vector3, speed: float, land
 func _update_rumble(delta: float, loose_fraction: float) -> void:
 	if testing or device_id < 0:
 		return
+	_rumble_clock += delta
 	rumble_time += delta
-	if rumble_time < .05 and not dynamics.front_touchdown:
+	if rumble_time < .033 and not dynamics.front_touchdown:
 		return
 	rumble_time = 0.0
 	var supported := dynamics.front_contact.grounded or dynamics.rear_contact.grounded
-	var gravel := loose_fraction * smoothstep(5.0, 38.0, absf(_signed_speed_kph())) \
-		* (.55 + .3 * sin(total_distance * 7.1) + .15 * sin(total_distance * 13.7)) if supported else 0.0
+	var speed_kph := absf(_signed_speed_kph())
 	var lateral_use := Dynamics.lateral_utilization(motion.lean, motion.grip) if supported else 0.0
-	var power := Feedback.strength(model.rpm, controls.throttle, controls.front, controls.rear,
-		model.clutch_slip, model.shift_pulse, .45, gravel, lateral_use, dynamics.landing_impact)
-	if dynamics.limited:
-		power.x = maxf(power.x, .16)
-	power.y = maxf(power.y, stunt.rear_scrub * .53)
-	Input.start_joy_vibration(device_id, power.x, power.y, .075)
+	var impact_strength := 0.72 if not collision_response.last_impact.is_empty() else 0.0
+	var power := Feedback.rich_strength({
+		"rpm_ratio": model.rpm / maxf(float(profile.redline), 1000.0),
+		"throttle": controls.throttle,
+		"front": controls.front,
+		"rear": controls.rear,
+		"shift_pulse": model.shift_pulse,
+		"gravel": loose_fraction if supported else 0.0,
+		"distance_m": total_distance,
+		"speed_kph": speed_kph,
+		"wetness": weather.surface_state.x if supported else 0.0,
+		"rear_slip": maxf(stunt.rear_scrub, clampf(model.rear_slip * 0.14, 0.0, 1.0)),
+		"lateral_use": lateral_use,
+		"abs_active": dynamics.limited,
+		"time_sec": _rumble_clock,
+		"backfire_energy": exhaust_fx.active_flame_energy if exhaust_fx != null else 0.0,
+		"impact_strength": impact_strength,
+		"landing_impact": dynamics.landing_impact,
+	})
+	Input.start_joy_vibration(device_id, power.x, power.y, .055)
 
 func _stop_rumble() -> void:
 	if not testing and device_id >= 0:

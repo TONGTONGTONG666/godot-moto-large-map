@@ -54,6 +54,7 @@ func build(profile: Dictionary) -> Node3D:
 	_finishes["rear_hugger"] = _finishes.Frame
 	_finishes["Engine"] = BikeMaterials.hardware("Cast engine alloy", Color("#596065"), .57, .51, 1)
 	_finishes["Alloy"] = BikeMaterials.hardware("Brushed alloy", Color("#899091"), .75, .43, 2)
+	_finishes["Rim spoked edge"] = _finishes.Alloy
 	_finishes["Brake"] = BikeMaterials.hardware("Satin stainless", Color("#747977"), .75, .42, 2)
 	_finishes["Exhaust"] = BikeMaterials.hardware("Drawn exhaust shell",
 		Color("#888177" if _sport or _adv else "#787d7e"), .76, .39, 2)
@@ -148,7 +149,7 @@ func _wheel(wheel: Node3D, hardware: Node3D, section: Vector2, size: Vector3,
 	_ring(wheel, Vector3.ZERO, rim - .024, rim + .004, half * .78, "Frame", spin, 44)
 	for side: float in [-1, 1]:
 		_ring(wheel, Vector3(side * half * .77, 0, 0), rim - .013, rim - .006, .006,
-			"Accent" if not spoked else "Alloy", spin, 44)
+			"Accent" if not spoked else "Rim spoked edge", spin, 44)
 	var hub := rim * (.28 if rear and _style.get("drum", false) else .23)
 	_cylinder(wheel, Vector3.LEFT * half * .92, Vector3.RIGHT * half * .92, hub, "Engine", 20)
 	var spokes := 26 if spoked else (5 if _sport else 6)

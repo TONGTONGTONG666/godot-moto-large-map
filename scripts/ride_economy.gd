@@ -19,6 +19,27 @@ const PAINTS := [
 	{"id": "graphite", "title": "石墨灰", "color": "#353c46"},
 	{"id": "violet", "title": "夜幕紫", "color": "#67458d"},
 ]
+const LIVERIES := [
+	{"id": "", "title": "原厂素色", "cost": 0},
+	{"id": "twin_stripe", "title": "赛道双条纹", "cost": 180},
+	{"id": "carbon", "title": "碳纤暗纹", "cost": 180},
+	{"id": "neon_edge", "title": "霓虹流光拉花", "cost": 180},
+]
+const RIM_PAINTS := [
+	{"id": "", "title": "原厂金属", "cost": 0},
+	{"id": "gold", "title": "锻造暗金", "cost": 150},
+	{"id": "crimson", "title": "赛道烈红", "cost": 150},
+	{"id": "cyan", "title": "电光青", "cost": 150},
+	{"id": "stealth", "title": "哑黑红边", "cost": 150},
+]
+const EXHAUST_TONES := [
+	{"id": "stock", "title": "原厂平衡", "cost": 0},
+	{"id": "titanium", "title": "钛合金高亢", "cost": 220},
+	{"id": "deep_twin", "title": "低沉轰鸣", "cost": 220},
+]
+const CUSTOM_STYLES := {"custom_livery": LIVERIES, "custom_rim_paint": RIM_PAINTS, "exhaust_tone": EXHAUST_TONES}
+const FINAL_DRIVE_RANGE := Vector2(.90, 1.12)
+const SUSPENSION_RANGE := Vector2(.80, 1.25)
 const UPGRADES := {
 	"tires": {"title": "轮胎", "description": "提高压弯及纵向抓地", "cost": 650},
 	"brakes": {"title": "制动", "description": "提高可用制动力，仍受轮胎抓地限制", "cost": 820},
@@ -137,6 +158,71 @@ func upgrade(profile: Dictionary, key: String) -> String:
 		return "未能保存，改装款未扣除"
 	return "%s已升级 · %d / %d" % [UPGRADES[key].title, update[key], MAX_LEVEL]
 
+func custom_style_id(profile: Dictionary, slot: String) -> String:
+	var options: Array = CUSTOM_STYLES.get(slot, [])
+	if options.is_empty():
+		return ""
+	var stored: Variant = _build(profile).get(slot)
+	for option: Dictionary in options:
+		if stored is String and option.id == stored:
+			return stored
+	return options[0].id
+
+func set_custom_style(profile: Dictionary, slot: String, value: String) -> String:
+	var options: Array = CUSTOM_STYLES.get(slot, [])
+	if not owns(profile):
+		return "请选择已拥有的车辆"
+	for option: Dictionary in options:
+		if option.id != value:
+			continue
+		if value == custom_style_id(profile, slot):
+			return "车辆已经使用此风格"
+		if balance < int(option.cost):
+			return "这项改装需要 $%s" % money(option.cost)
+		var before := _snapshot()
+		var update := _build(profile).duplicate()
+		update[slot] = value
+		_builds[bike_id(profile)] = update
+		balance -= int(option.cost)
+		if not _commit(before):
+			return "未能保存，改装款未扣除"
+		return "已应用 · %s" % option.title
+	return "请选择有效的改装风格"
+
+func tune_values(profile: Dictionary) -> Dictionary:
+	var build := _build(profile)
+	return {
+		"final_drive_scale": _tune_value(build.get("final_drive_scale"), FINAL_DRIVE_RANGE),
+		"suspension_stiff": _tune_value(build.get("suspension_stiff"), SUSPENSION_RANGE),
+	}
+
+func set_tune(profile: Dictionary, final_drive_scale: float, suspension_stiff: float) -> String:
+	if not owns(profile):
+		return "请选择已拥有的车辆"
+	if not is_finite(final_drive_scale) or not is_finite(suspension_stiff):
+		return "请输入有效的调校数值"
+	var final_scale := _tune_value(final_drive_scale, FINAL_DRIVE_RANGE)
+	var stiffness := _tune_value(suspension_stiff, SUSPENSION_RANGE)
+	var current := tune_values(profile)
+	if is_equal_approx(final_scale, current.final_drive_scale) and is_equal_approx(stiffness, current.suspension_stiff):
+		return "车辆已经使用此调校"
+	var before := _snapshot()
+	var update := _build(profile).duplicate()
+	update.final_drive_scale = final_scale
+	update.suspension_stiff = stiffness
+	_builds[bike_id(profile)] = update
+	if not _commit(before):
+		return "未能保存，调校已恢复"
+	return "已保存调校 · 齿比 ×%.2f / 悬挂 ×%.2f" % [final_scale, stiffness]
+
+static func _tune_value(value: Variant, limits: Vector2) -> float:
+	if (value is float or value is int) and is_finite(float(value)):
+		return clampf(float(value), snappedf(limits.x, .01), snappedf(limits.y, .01))
+	return 1.0
+
+static func tuned_suspension(compliance: float, stiffness: float) -> float:
+	return clampf(compliance - (stiffness - 1.0) * .80, 0.0, 1.0) if stiffness != 1.0 else compliance
+
 func effective_profile(profile: Dictionary) -> Dictionary:
 	var result := profile.duplicate(true)
 	var color := _paint_choice(paint_id(profile))
@@ -159,6 +245,14 @@ func effective_profile(profile: Dictionary) -> Dictionary:
 		for sample: Vector2 in result.torque_curve:
 			torque_curve.append(Vector2(sample.x, sample.y*engine))
 		result.torque_curve = torque_curve
+	for slot: String in CUSTOM_STYLES:
+		result[slot] = custom_style_id(profile, slot)
+	var tune := tune_values(profile)
+	result.merge(tune, true)
+	if tune.final_drive_scale != 1.0 and result.has("final"):
+		result.final = float(result.final) * tune.final_drive_scale
+	if tune.suspension_stiff != 1.0 and result.has("suspension"):
+		result.suspension = tuned_suspension(result.suspension, tune.suspension_stiff)
 	return result
 
 func has_reward(id: String) -> bool:
