@@ -17,6 +17,7 @@ const BALL := "ball"
 const BRICK := "masonry"
 const CONCRETE := "concrete"
 const WINDOW := "window"
+const STATION_PLAZA := "station_plaza"
 const WINDOW_FRAME := "window_frame"
 const CITY_TREE := "foliage"
 const PORT_WALL := "harbor_clapboard"
@@ -319,7 +320,8 @@ func _terminal(block: Block, site: Dictionary, style: String, palette: Dictionar
 	# All footprints start beyond the access and leave room to turn out of the bay.
 	var front := Vector2(0, 5)
 	var paved_at := Vector2(0, -13)
-	_place(block, false, BOX, _base(block, paved_at) + Vector3.UP * .02, Vector3(25, .04, 15), Color("#7b7971"))
+	_place(block, false, STATION_PLAZA, _base(block, paved_at) + Vector3.UP * .02,
+		Vector3(25, .04, 15), Color("#a7a29a"))
 	match site.job_kind:
 		"market":
 			var size := Vector3(45, 8, 24)
@@ -1753,6 +1755,14 @@ func _prepare_meshes() -> void:
 	shed.size = Vector3.ONE
 	shed.left_to_right = .82
 	_primitives = {BOX: box, GABLE: roof, ROUND: cylinder, CONE: cone, BALL: ball}
+	# 站前板面保留原有尺寸与批次，按真实米制生成接缝。
+	var plaza := ShaderMaterial.new()
+	plaza.shader = preload("res://assets/weather/harbor_paving.gdshader")
+	plaza.set_shader_parameter("surface_kind", 5)
+	plaza.set_shader_parameter("gravel", preload("res://assets/surfaces/brown_mud_rocks_01_color.jpg"))
+	plaza.set_shader_parameter("gravel_normal_map", preload("res://assets/surfaces/brown_mud_rocks_01_normal.jpg"))
+	_primitives[STATION_PLAZA] = box
+	_finishes[STATION_PLAZA] = plaza
 	var frame := SurfaceTool.new()
 	frame.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for edge: float in [-1.0, 1.0]:
@@ -1895,7 +1905,7 @@ func _batch_buffer(rows: Array, with_color: bool, linear: bool) -> PackedFloat32
 
 func weather_surface_materials() -> Array[ShaderMaterial]:
 	return [_finishes[BRICK], _finishes[CONCRETE], _finishes[PORT_WALL],
-		_finishes[PORT_ROOF], _finishes[RUBBLE], _finishes[ADOBE]]
+		_finishes[PORT_ROOF], _finishes[RUBBLE], _finishes[ADOBE], _finishes[STATION_PLAZA]]
 
 func set_evening(amount: float) -> void:
 	if amount == _evening:

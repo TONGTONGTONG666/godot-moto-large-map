@@ -85,6 +85,8 @@ var device_text: String = "键盘驾驶"
 var camera_text: String = "第一人称"
 var stopped: bool = false
 var notice: String = ""
+var flow_text := ""
+var flow_seconds := 0.0
 var buttons: HBoxContainer
 var event_buttons: HBoxContainer
 var event_cycle: Button
@@ -247,6 +249,7 @@ func set_map(routes: Array[Dictionary], mainland: PackedVector2Array, east_outli
 		_map_salt_pans.append(Rect2(_project(pan.position,MapView.MAINLAND),pan.size*MAINLAND_SCALE))
 
 func _process(delta: float) -> void:
+	flow_seconds = maxf(0.0, flow_seconds - delta)
 	_refresh_left -= delta
 	if _refresh_left > 0.0:
 		return
@@ -318,6 +321,8 @@ func _draw() -> void:
 		muted.lerp(Color("#b8c7ca"), darkness),accent)
 	_draw_map(w,white,muted,accent)
 	_draw_road_status(w, h, white)
+	if not stopped and flow_seconds > 0.0:
+		_draw_flow(w, h)
 	var passenger_frame := Rect2()
 	if not passenger_job.is_empty() and not stopped:
 		passenger_frame = _passenger_layout(w, h)
@@ -347,6 +352,27 @@ func _draw() -> void:
 		draw_rect(Rect2(Vector2.ZERO,size),Color(.01,.02,.03,.55))
 		words(Vector2(w*.5-120,h*.5-20),"骑行已暂停",30,white)
 		words(Vector2(w*.5-220,h*.5+20),"点击画面激活窗口，Start / Esc 继续",19,muted)
+
+func show_flow(text: String) -> void:
+	flow_text = text
+	flow_seconds = 2.8
+
+static func flow_bounds(w: float, h: float) -> Rect2:
+	# 右侧导航、测速和停靠图最下沿为 469，仪表区从高度减 193 开始。
+	if w < 960.0 or h < 735.0:
+		return Rect2()
+	return Rect2(w - 280.0, 480.0, 256.0, 40.0)
+
+func _draw_flow(w: float, h: float) -> void:
+	var frame := flow_bounds(w, h)
+	if not frame.has_area():
+		return
+	# 0.15 秒利落淡入，尾部 0.65 秒柔和淡出，保持全显期高辨识度
+	var opacity := smoothstep(0.0, .65, flow_seconds) * (1.0 - smoothstep(2.65, 2.8, flow_seconds))
+	draw_rect(frame, Color(.034, .077, .081, opacity * .88))
+	draw_rect(Rect2(frame.position, Vector2(3, frame.size.y)), Color(.94, .75, .41, opacity))
+	draw_string(font, frame.position + Vector2(14, 25), flow_text, HORIZONTAL_ALIGNMENT_LEFT,
+		frame.size.x - 28.0, 15, Color(.68, .96, .88, opacity))
 
 func _passenger_layout(w: float, h: float) -> Rect2:
 	var left := 24.0 + maxf(PEDALS_WIDTH, _wallet_width()) + 12.0

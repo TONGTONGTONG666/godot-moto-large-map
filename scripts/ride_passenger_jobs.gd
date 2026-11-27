@@ -42,6 +42,10 @@ var _night := false
 var _adapted_tires := false
 var _adapted_kind := false
 var _loose := false
+var _parking_id := ""
+var _parking_approach := false
+var _parking_dirty := false
+var _parking_hold := 0.0
 
 func offer_available(at: Vector3, speed: float, grounded: bool) -> bool:
 	return trip.is_empty() and grounded and speed < PARK_KPH and not nearest_terminal(at, PARK_RADIUS).is_empty()
@@ -60,8 +64,39 @@ func update_conditions(surface: Vector2, night: bool, profile: Dictionary, loose
 	_surface = surface
 	_night = night
 	_loose = loose
-	_adapted_tires = profile.get("tire_upgrade", 0) >= 1
-	_adapted_kind = profile.get("kind", "") in ["adv", "dirt", "motard"]
+	_adapted_tires = tire_adapted(profile)
+	_adapted_kind = terrain_adapted(profile)
+
+static func tire_adapted(profile: Dictionary) -> bool:
+	return profile.get("tire_upgrade", 0) >= 1
+
+static func terrain_adapted(profile: Dictionary) -> bool:
+	return profile.get("kind", "") in ["adv", "dirt", "motard"]
+
+func step_parking_feedback(delta: float, at: Vector3, speed: float, grounded: bool, clean: bool) -> bool:
+	var target: Dictionary = _nearest if trip.is_empty() else trip.destination
+	var nearby := not target.is_empty() and _within(at, target.at, 19.0)
+	var station_id: String = target.id if nearby else ""
+	if station_id != _parking_id:
+		_parking_id = station_id
+		_parking_approach = false
+		_parking_dirty = false
+		_parking_hold = 0.0
+	if not nearby or _parking_hold >= .7:
+		return false
+	# 必须真实驶入泊位。原地出生、擦碰或急刹的进站过程不触发。
+	_parking_dirty = _parking_dirty or not clean
+	if _parking_dirty:
+		return false
+	_parking_approach = _parking_approach or (grounded and speed >= 6.0)
+	if _parking_approach and grounded and speed < PARK_KPH and _within(at, target.at, PARK_RADIUS):
+		_parking_hold += delta
+	else:
+		_parking_hold = 0.0
+	return _parking_hold >= .7
+
+func reset_parking_feedback() -> void:
+	_parking_id = ""
 
 func sample_comfort(delta: float, acceleration: float, slip: float) -> void:
 	if trip.get("contract") != "comfort" or not _rough.is_empty():
@@ -169,9 +204,10 @@ func prompt(at: Vector3, speed: float, grounded: bool = true) -> Dictionary:
 	if not trip.is_empty():
 		var dest: Dictionary = trip.destination
 		var arriving := _within(at, dest.at, STOP_HINT_RADIUS)
+		var route_hint := "沿青线前往下客点" if guide_stage == 3 else "沿导航前往下客点"
 		return {"title": "送往 %s" % _destination_name(dest),
 			"hint": (_park_hint(at, dest, speed, "A / F5  送达结算") if arriving \
-			else ("沿导航前往下客点" if _nav.destination.get("id") == dest.id else "A / F5  恢复载客导航")),
+			else (route_hint if _nav.destination.get("id") == dest.id else "A / F5  恢复载客导航")),
 			"detail": "%s · %s · 预计 $%s" % [trip.features, weather_text, Economy.money(_fare())],
 			"interact": arriving or _nav.destination.get("id") != dest.id}
 	if not has_station_prompt(at):

@@ -6,7 +6,7 @@ render_mode diffuse_burley, specular_schlick_ggx;
 uniform float weather_rainfall : hint_range(0.0, 1.0) = 0.0;
 #include "res://assets/coast/harbor_ground.gdshaderinc"
 
-uniform int surface_kind; // 0 asphalt, 1 graded shoulder, 2 paint, 3 concrete walk, 4 pull-off
+uniform int surface_kind; // 沥青、路肩、标线、人行道、停车带、站前广场。
 uniform sampler2D asphalt : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
 uniform sampler2D asphalt_normal : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
 uniform sampler2D asphalt_roughness : repeat_enable, filter_linear_mipmap_anisotropic;
@@ -21,10 +21,12 @@ uniform float coast_sunlight = 1.0;
 
 varying vec3 position_world;
 varying vec3 normal_world;
+varying vec2 slab_position;
 
 void vertex() {
 	position_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	normal_world = normalize(MODEL_NORMAL_MATRIX * NORMAL);
+	slab_position = VERTEX.xz;
 }
 
 vec2 puddle_rings(vec2 position_xz, float seconds) {
@@ -95,21 +97,30 @@ void fragment() {
 		roughness = mix(0.86, 0.74, opaque);
 		permeability = mix(0.09, 0.38, opaque);
 		track = 0.35;
-	} else if (surface_kind == 3) {
-		float slab = min(fract(UV2.y * 0.37), 1.0 - fract(UV2.y * 0.37));
-		float seam = (1.0 - smoothstep(0.003, max(fwidth(UV2.y) * 0.34, 0.013), slab))
-			* (1.0 - smoothstep(0.07, 0.23, footprint));
-		float dust = texture(gravel, at * 0.83).r;
-		float worn = smoothstep(0.45, 0.95, across + (mottling - 0.5) * 0.46);
-		color = paint.rgb * (0.76 + dust * 0.57 + mottling * 0.15) * (1.0 - seam * 0.22);
-		if (textured_walk) {
-			float joint = ride_weather_hash(vec2(floor(UV2.y * 0.37), 12.0));
-			color *= (0.91 + joint * 0.20) * (1.0 - worn * 0.19);
+	} else if (surface_kind == 3 || surface_kind == 5) {
+		bool plaza = surface_kind == 5;
+		// 远处逐渐淡化接缝和砂粒，避免道路移动时出现闪烁。
+		vec2 grid = plaza ? at / 1.8 : vec2(0.5, UV2.y / 1.8);
+		vec2 joint_distance = .5 - abs(fract(grid) - .5);
+		vec2 antialias = fwidth(grid);
+		vec2 joints = 1.0 - smoothstep(vec2(.005), vec2(.016) + antialias * .58, joint_distance);
+		float seam = (plaza ? max(joints.x, joints.y) : joints.y) * (1.0 - smoothstep(.065, .24, footprint));
+		float dust = texture(gravel, at * 1.37).r;
+		float outer = plaza ? max(abs(slab_position.x), abs(slab_position.y)) * 2.0 : abs(across);
+		float worn = smoothstep(.69, .99, outer + (mottling - .5) * .16);
+		float panel = plaza || textured_walk ? ride_weather_hash(floor(grid)) : .5;
+		if (plaza) {
+			float alignment = abs(abs(slab_position.x + (mottling - .5) * .004) - .032);
+			track = (1.0 - smoothstep(.004, .015, alignment))
+				* (1.0 - smoothstep(.25, .45, abs(slab_position.y))) * (.11 + broad * .16);
 		}
-		roughness = clamp(0.78 + dust * 0.17 + worn * 0.07, 0.74, 0.96);
+		color = (plaza ? COLOR.rgb : paint.rgb) * (.80 + dust * .30 + mottling * .12)
+			* (1.0 - seam * .36 - worn * (textured_walk || plaza ? .19 : .09) - track * .32)
+			* (.95 + panel * .10);
+		roughness = clamp(.79 + dust * .13 + worn * .07 - track * .14, .74, .96);
 		permeability = 0.56;
 		if (relief_fade > 0.0) {
-			relief = ride_ground_scan_normal(gravel_normal_map, at * 0.83) * 0.24;
+			relief = ride_ground_scan_normal(gravel_normal_map, at * 1.37) * .23;
 		}
 	} else {
 		vec2 uv = at * 0.25;

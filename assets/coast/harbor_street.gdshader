@@ -4,7 +4,7 @@ render_mode diffuse_burley, specular_schlick_ggx;
 #include "res://assets/weather/surface.gdshaderinc"
 
 uniform sampler2D masonry : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
-uniform int finish = 0; // mineral, painted timber, slate, glass, bare wood, rubble, plaster
+uniform int finish = 0; // 矿石、涂漆木板、板岩、玻璃、裸木、毛石、灰泥。
 uniform float evening : hint_range(0.0, 1.0);
 varying vec3 at;
 varying vec3 side;
@@ -26,18 +26,25 @@ void fragment() {
 	if (finish == 3) {
 		float seam_x = step(abs(local_normal.x), abs(local_normal.z));
 		vec2 pane = vec2(mix(local_point.z, local_point.x, seam_x), local_point.y) + 0.5;
-		float tilt = pow(1.0 - max(dot(normalize(NORMAL), normalize(VIEW)), 0.0), 2.0);
-		float curtain = smoothstep(0.22, 0.55, pane.y + 0.22 * sin(pane.x * 7.0));
+		// 斜视映出天空与地平线，正视时保留退入窗框的百叶。
+		float grazing = 1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0);
+		float fresnel = .18 + .60 * grazing * grazing;
+		float sky = smoothstep(-.23, .58, (mat3(INV_VIEW_MATRIX) * reflect(-VIEW, NORMAL)).y);
 		float selection = ride_weather_hash(floor(anchor.xz * 8.0) + round(anchor.y * 6.0));
-		vec3 patina = mix(vec3(dot(color, vec3(0.23, 0.65, 0.12))), color, 0.60);
-		ALBEDO = patina * mix(0.37, 0.72, curtain) + vec3(0.017, 0.023, 0.032) * tilt;
-		METALLIC = 0.06;
-		ROUGHNESS = 0.25 + selection * 0.11;
-		EMISSION = vec3(1.25, 0.73, 0.32) * evening * smoothstep(0.49, 0.77, selection)
-			* mix(0.36, 0.84, curtain) * (1.0 - tilt * 0.35);
-		if (COLOR.a < 0.75) {
-			EMISSION = vec3(1.65, 0.81, 0.30) * evening * mix(0.67, 0.96, curtain);
-		}
+		float sunshade = smoothstep(.46 + selection * .25, .50 + selection * .25, pane.y);
+		float slats = (1.0 - abs(fract(pane.y * 10.0) * 2.0 - 1.0))
+			* (1.0 - smoothstep(.015, .06, fwidth(pane.y)));
+		vec2 edge = min(pane, 1.0 - pane);
+		float reveal = mix(.59, 1.0, smoothstep(.01, .13, min(edge.x, edge.y)));
+		vec3 room = mix(color * .50 + vec3(.056, .040, .026),
+			vec3(.17, .135, .098) * (.72 + slats * .28), sunshade) * reveal;
+		vec3 reflection = mix(vec3(.064, .083, .090), vec3(.225, .294, .346), sky);
+		ALBEDO = mix(room, reflection, fresnel * mix(1.0, .43, evening));
+		METALLIC = .12;
+		ROUGHNESS = .24 + selection * .12;
+		float occupied = COLOR.a < .75 ? 1.0 : smoothstep(.43, .76, selection);
+		EMISSION = vec3(.62, .33, .13) * evening * occupied * reveal
+			* (1.0 - sunshade * (.36 + slats * .14)) * (1.0 - fresnel * .38);
 	} else {
 		vec3 weights = pow(abs(side), vec3(5.0));
 		weights /= max(dot(weights, vec3(1.0)), 0.001);

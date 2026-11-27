@@ -126,6 +126,7 @@ var _status: Label
 var _test_route: Button
 
 var _selection_info: Label
+var _contract_recommendation: Label
 var _code_display: Label
 var _filter_button: Button
 var _filter_prev: Button
@@ -779,6 +780,8 @@ func _build_specs(parent: Control) -> void:
 	_description = _label(sections, "", 14, MUTED, _font)
 	_description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_selection_info = _label(sections, "", 14, ACCENT, _bold)
+	_contract_recommendation = _label(sections, "", 13, Color("#a4dbce"), _bold)
+	_contract_recommendation.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_rule(sections)
 	_compare_head = _row(sections, 8)
 	_reference_name = _label(_compare_head, "", 13, MUTED, _font)
@@ -836,6 +839,8 @@ func _update_specs() -> void:
 	_model_name.text = _display_name(selected)
 	_description.text = selected.get("detail", "")
 	_description.visible = _view == View.BROWSE and not _description.text.is_empty()
+	_contract_recommendation.text = contract_recommendation(selected)
+	_contract_recommendation.visible = _view == View.BROWSE
 	_audio_source.text = "音效 · 实录采样与模拟点火" if selected.has("specs") else "音效 · 通用实录采样"
 	_audio_source.visible = _view == View.BROWSE
 	_compare_head.visible = comparing and _view == View.BROWSE
@@ -1158,6 +1163,20 @@ func _rule(parent: Control) -> void:
 	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(line)
 
+static func contract_recommendation(profile: Dictionary) -> String:
+	const Jobs := preload("res://scripts/ride_passenger_jobs.gd")
+	var tags := PackedStringArray()
+	if Jobs.tire_adapted(profile):
+		tags.append("路况专享 · 升级胎 +10% 适配")
+	elif Jobs.terrain_adapted(profile):
+		tags.append("雨雪 / 山路专享 · +10% 适配")
+	match profile.kind:
+		"sport": tags.append("高速加急优选")
+		"touring", "cruiser", "city": tags.append("平稳专车推荐")
+		"street", "motard": tags.append("灵活压弯 · 短程加急")
+		"adv", "dirt": tags.append("崎岖路段优选")
+	return "  /  ".join(tags)
+
 func _build_studio() -> void:
 	var room := Node3D.new()
 	_studio.add_child(room)
@@ -1166,8 +1185,8 @@ func _build_studio() -> void:
 	environment.background_mode = Environment.BG_COLOR
 	environment.background_color = Color("#111413")
 	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	environment.ambient_light_color = Color("#dce1dc")
-	environment.ambient_light_energy = 0.41
+	environment.ambient_light_color = Color("#d8e7ed")
+	environment.ambient_light_energy = 0.48
 	environment.ssao_enabled = true
 	environment.ssao_radius = .19
 	environment.ssao_intensity = 1.12
@@ -1201,13 +1220,14 @@ func _build_studio() -> void:
 	sweep.cap_bottom = false
 	sweep.radial_segments = 48
 	_mesh(room, sweep, floor_surface, 7.5).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_deck(room, 1.30, 0.055, 0.024, Color("#1c2020"), 0.24)
-	_deck(room, 1.28, 0.008, 0.055, Color("#545752"), 0.39)
-	_deck(room, 1.26, 0.010, 0.063, Color("#282c2b"), 0.22)
+	_deck(room, 1.30, 0.055, 0.024, Color("#252c31"), 0.34)
+	_deck(room, 1.28, 0.008, 0.055, Color("#778382"), 0.58)
+	_deck(room, 1.26, 0.010, 0.063, Color("#222b2d"), 0.24)
 
+	# 主光负责接触阴影，轮廓与低位补光只作用在独立展台。
 	var key := DirectionalLight3D.new()
-	key.light_color = Color("#fff3e5")
-	key.light_energy = 1.16
+	key.light_color = Color("#fff0da")
+	key.light_energy = 1.55
 	key.shadow_enabled = true
 	key.directional_shadow_max_distance = 8.0
 	key.shadow_blur = 1.24
@@ -1215,9 +1235,8 @@ func _build_studio() -> void:
 	room.add_child(key)
 	key.position = Vector3(2.2, 4.2, -2.8)
 	key.look_at(Vector3.ZERO)
-	_softbox(room, Vector3(-2.2, 1.8, 0.8), Color("#c6d6e2"), 1.95)
-	_softbox(room, Vector3(1.45, 1.85, 2.30), Color("#c8dbee"), 1.62)
-	_softbox(room, Vector3(3.1, 0.8, -0.2), Color("#d7dbdb"), 0.66)
+	_softbox(room, Vector3(-1.45, 1.85, 2.30), Color("#90d9ed"), 2.25)
+	_softbox(room, Vector3(1.95, .74, 1.15), Color("#ddd9d1"), 1.25)
 
 	_pivot = Node3D.new()
 	room.add_child(_pivot)

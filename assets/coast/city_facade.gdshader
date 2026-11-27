@@ -56,7 +56,7 @@ void fragment() {
 	vec2 wall = vec2(mix(world_point.z, world_point.x, horizontal), world_point.y);
 	float facing = clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0);
 	if (surface_kind == 2) {
-		// Model the frame, inner shade and reflected sky on the same pane.
+		// 用同一层玻璃绘制窗框、后退的百叶和反射天光。
 		float along_x = step(abs(object_normal.x), abs(object_normal.z));
 		vec2 pane = vec2(mix(object_point.z, object_point.x, along_x), object_point.y) + .5;
 		float width = mix(instance_size.z, instance_size.x, along_x);
@@ -66,20 +66,22 @@ void fragment() {
 		float edge_blur = clamp(max(fwidth(frame_grid.x), fwidth(frame_grid.y)) * .48, .007, .14);
 		float frame = 1.0 - smoothstep(.022, .022 + edge_blur, edge);
 		float stripe = noise_hash(floor(instance_origin.xz * 8.3) + vec2(instance_origin.y * 4.0, floor(frame_grid.x)));
-		float grazing = pow(1.0 - facing, 1.63);
+		float grazing = 1.0 - facing;
+		grazing *= grazing;
 		vec3 reflected = reflect(-VIEW, NORMAL);
 		float sky = .59 + .41 * smoothstep(-.2, .62, (mat3(INV_VIEW_MATRIX) * reflected).y);
 		float inside = 1.0 - smoothstep(.034, .21, edge);
 		float shade_edge = .58 + (stripe - .5) * .58;
 		float shade = smoothstep(shade_edge - .009, shade_edge + edge_blur, pane.y);
-		float pleats = .85 + .15 * sin(frame_grid.x * 35.0)
-			* (1.0 - smoothstep(.07, .17, fwidth(frame_grid.x)));
-		vec3 cloth = mix(vec3(.070, .066, .054), vec3(.185, .170, .141), stripe) * pleats;
+		float slat_y = pane.y - VIEW.y * .035;
+		float slats = .80 + .20 * (1.0 - abs(fract(slat_y * 10.0) * 2.0 - 1.0))
+			* (1.0 - smoothstep(.018, .065, fwidth(slat_y)));
+		vec3 cloth = mix(vec3(.085, .073, .059), vec3(.201, .174, .137), stripe) * slats;
 		float lit_shade = shade * mix(.36, .90, stripe);
-		vec3 room = mix(tint * (.12 + pane.y * .51), cloth, lit_shade) * (1.0 - .62 * inside);
-		float uneven_glass = .85 + .15 * mottling(frame_grid * vec2(2.5, 1.45));
-		vec3 glass = mix(room, tint * .71 + vec3(.055, .083, .111) * sky,
-			(grazing * .69 + .15) * uneven_glass);
+		vec3 room = mix(tint * (.23 + pane.y * .42) + vec3(.024, .016, .010), cloth, lit_shade)
+			* (1.0 - .48 * inside);
+		vec3 glass = mix(room, tint * .37 + vec3(.092, .126, .157) * sky,
+			(grazing * .60 + .17) * mix(1.0, .46, evening));
 		vec3 metal = tint * .28 + vec3(.062, .058, .048);
 		ALBEDO = mix(glass, metal, frame);
 		METALLIC = mix(.21, .25, frame);
@@ -87,7 +89,7 @@ void fragment() {
 		EMISSION = vec3(.005, .010, .021) * sky * grazing * (1.0 - frame);
 		vec3 room_light = mix(vec3(.52, .25, .083), vec3(.41, .28, .15), stripe);
 		EMISSION += room_light * evening * smoothstep(.59, .89, stripe)
-			* (1.0 - shade * .49) * (1.0 - frame) * (1.0 - .45 * inside);
+			* (1.0 - shade * (.37 + slats * .14)) * (1.0 - frame) * (1.0 - .45 * inside);
 	} else if (surface_kind == 3 || surface_kind == 7) {
 		float course = surface_kind == 7 ? object_point.y * instance_size.y / .183
 			: object_point.x * instance_size.x / .66;

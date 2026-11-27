@@ -102,6 +102,11 @@ var passenger_jobs := PassengerJobs.new()
 var rerun_offer: Dictionary = {}
 var _garage_entry: Dictionary = {}
 var workshop_change: Dictionary = {}
+var _flow_lean_time := 0.0
+var _flow_direction := 0.0
+var _flow_cooldown := 0.0
+var _flow_dirty_time := 0.0
+var _flow_corner_awarded := false
 var _receipt_seconds := 0.0
 var _workshop_hint := ""
 var weather := Weather.new()
@@ -468,6 +473,7 @@ func _physics_process(delta: float) -> void:
 		_update_hud()
 		return
 	if not can_ride:
+		_flow_lean_time = 0.0
 		queued.clear()
 		keys.clear()
 		_cancel_reverse()
@@ -649,12 +655,17 @@ func _physics_process(delta: float) -> void:
 		controls.clutch)
 	if third_person and passenger != null:
 		passenger.rotation.x = clampf(dynamics.dive*.8,-.08,.04)
+	var clean_flow: bool = not out_of_bounds and not _reversing and bike.is_on_floor() \
+		and collision_response.last_impact.is_empty()
+	step_corner_feedback(delta, motion.lean, stunt.slip, clean_flow and not stunt.sliding and ride_speed >= 18.0,
+		not collision_response.last_impact.is_empty())
 	if not out_of_bounds:
 		if free_ride and not _reversing and bike.is_on_floor() and collision_response.last_impact.is_empty():
 			var speed_result := speed_traps.cross_line(old_position, bike.position,
 				speed_at_start, ride_speed, -bike.basis.z, _record_bike_id())
 			if not speed_result.is_empty():
 				_notify(speed_result)
+				show_speed_feedback(speed_traps.last_silver_or_gold, clean_flow)
 		ride_event.advance(delta, old_position, bike.position, ride_speed,
 			collision_response.last_impact, speed_before, bike.is_on_floor(), sound_enabled and not testing,
 			visual.global_transform, fork, offroad, _reversing)
@@ -691,6 +702,10 @@ func _physics_process(delta: float) -> void:
 		var ran_light: bool = traffic_limit > 0 and world.town_traffic.crossed_red_signal(old_position, bike.position)
 		passenger_jobs.update(delta, bike.position, true, ride_speed, traffic_limit,
 			collision_response.last_impact, ran_light)
+		if passenger_jobs.step_parking_feedback(delta, bike.position, ride_speed, bike.is_on_floor(),
+				clean_flow and not ran_light and (passenger_jobs.trip.is_empty() or passenger_jobs.violation.is_empty()) \
+				and dynamics.forward_acceleration > -5.0):
+			_show_flow("稳健停靠 · 青色泊位")
 		if ran_light:
 			_notify("闯红灯 · 下个路口请提前减速")
 		var navigation_event: int = navigation.destination.get("event_index", -1)
@@ -804,7 +819,8 @@ func _career_card() -> PackedStringArray:
 		var streak := " · 安全 %d 连胜" % economy.safe_streak if economy.safe_streak > 0 and reason.is_empty() else ""
 		return [contract + streak,
 			"安全驾驶 +15%" if reason.is_empty() else "已失去 15% 安全奖金 · " + reason,
-			passenger_jobs.contract_status()]
+			"沿青线出发 · 抵达后停稳结算" if passenger_jobs.guide_stage == 3 \
+				and passenger_jobs.trip.contract == "standard" else passenger_jobs.contract_status()]
 	if not rerun_offer.is_empty():
 		if rerun_offer.get("navigating", false):
 			return ["车库试跑", rerun_offer.title,
@@ -818,9 +834,39 @@ func _career_card() -> PackedStringArray:
 			"基础 $%d · 安全 $%d · 契约 $%d · 适配 $%d · 连胜 $%d" %
 			[receipt.base, receipt.bonus, receipt.contract_bonus, receipt.adaptation, receipt.streak_bonus], _workshop_hint]
 	match passenger_jobs.guide_stage:
-		1: return ["港区首单 · 起步", "RT / W 给油，RB / E 升挡", "已在青色车位时，也可直接按 A / F5 接客"]
-		2: return ["港区首单 · 接客", "在青色载客站停稳，按 A / F5", "View / M 地图可查看各站目的地与路况"]
+		1: return ["港区首单 · 起步", "RT / W 给油，RB / E 升至二挡", "已停在青色泊位时，可直接接客或换单"]
+		2:
+			if hud.passenger_job.get("change_offer", false):
+				return ["港区首单 · 选择契约", "A / F5 接客 · ↑ / F9 换契约", "接客后沿青线前往下客点"]
+			return ["港区首单 · 找到青色泊位", "驶入载客站的青色泊位，再停稳", "View / M 查看附近载客站"]
 	return []
+
+func step_corner_feedback(delta: float, lean: float, slip: float, grounded: bool, impacted: bool) -> void:
+	_flow_cooldown = maxf(0.0, _flow_cooldown - delta)
+	_flow_dirty_time = 2.5 if impacted else maxf(0.0, _flow_dirty_time - delta)
+	if absf(lean) < deg_to_rad(16.0) or signf(lean) != _flow_direction:
+		_flow_corner_awarded = false
+		_flow_lean_time = 0.0
+		_flow_direction = signf(lean)
+	if not grounded or _flow_dirty_time > 0.0 or absf(slip) > deg_to_rad(5.0) or absf(lean) < deg_to_rad(22.0):
+		_flow_lean_time = 0.0
+		return
+	if _flow_corner_awarded:
+		return
+	_flow_lean_time += delta
+	if _flow_lean_time >= 1.6 and _show_flow("丝滑压弯 · 轨迹稳定"):
+		_flow_corner_awarded = true
+
+func show_speed_feedback(speed: int, clean: bool) -> void:
+	if clean and speed > 0 and _flow_dirty_time <= 0.0:
+		_show_flow("干净过门 · %d km/h" % speed)
+
+func _show_flow(text: String) -> bool:
+	if _flow_cooldown > 0.0:
+		return false
+	_flow_cooldown = 7.0
+	hud.show_flow(text)
+	return true
 
 func _weather_road_text() -> String:
 	var surface := "积雪" if weather.surface_state.y > .12 else ("湿路" if weather.surface_state.x > .12 else "干路")
@@ -886,6 +932,9 @@ func reset_bike() -> void:
 		"海岸出发 · A / F5 开始挑战 · Y 切换视角")
 
 func _place_bike(at: Vector3, yaw: float) -> void:
+	_flow_lean_time = 0.0
+	_flow_corner_awarded = false
+	passenger_jobs.reset_parking_feedback()
 	coast_tour.clear_hold()
 	_cancel_reverse()
 	if ghost != null:

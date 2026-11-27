@@ -15,6 +15,7 @@ const SITES := [
 ]
 
 var locations: Array[Dictionary] = []
+var last_silver_or_gold := 0
 var _events: Events
 var _font := SystemFont.new()
 var _sign_material := StandardMaterial3D.new()
@@ -50,6 +51,7 @@ func setup(world: Node3D, events: Events) -> void:
 
 func cross_line(previous: Vector3, current: Vector3, speed_before: float, speed_after: float,
 		heading: Vector3, kind: String) -> String:
+	last_silver_or_gold = 0
 	for marker: Dictionary in locations:
 		var gate: Dictionary = marker.gate
 		if heading.dot(gate.forward) < .75:
@@ -66,6 +68,8 @@ func cross_line(previous: Vector3, current: Vector3, speed_before: float, speed_
 			_events.records.set_value("speed_"+marker.id,kind,speed)
 			_events.save_records()
 		var goals: Vector3i = marker.goals
+		if speed >= goals.y:
+			last_silver_or_gold = speed
 		var medal := "金牌" if speed >= goals.z else ("银牌" if speed >= goals.y else "铜牌")
 		if speed < goals.x:
 			medal = "铜牌目标 %d" % goals.x

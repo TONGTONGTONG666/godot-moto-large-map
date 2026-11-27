@@ -14,8 +14,10 @@ void fragment() {
 	float bar = step(0.151, UV.y) * (1.0 - step(0.243, UV.y))
 		* step(0.0, progress) * (1.0 - step(1.0, progress));
 	float segments = smoothstep(0.115, 0.205, fract(progress * 20.0));
-	float fill = 0.051 + 0.54 * (1.0 - smoothstep(rpm_ratio, rpm_ratio + 0.022, progress));
-	vec3 tach_color = mix(ink.rgb, vec3(0.95, 0.135, 0.049), step(0.865, progress));
+	// 红区保留低亮度刻度，点亮时用暖红区分转速段。
+	float red_zone = step(.865, progress);
+	float fill = mix(.052, .145, red_zone) + .54 * (1.0 - smoothstep(rpm_ratio, rpm_ratio + .022, progress));
+	vec3 tach_color = mix(ink.rgb, vec3(1.0, .24, .09), red_zone);
 	float dividing = step(0.055, UV.x) * (1.0 - step(0.945, UV.x))
 		* (1.0 - smoothstep(0.003, 0.011, abs(UV.y - 0.72)));
 	float gear_well = step(0.738, UV.x) * (1.0 - step(0.94, UV.x)) * step(0.30, UV.y)

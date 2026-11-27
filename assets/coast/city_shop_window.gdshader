@@ -24,12 +24,12 @@ void vertex() {
 void fragment() {
 	vec2 uv = pane_point.xy;
 	float facing = clamp(dot(normalize(NORMAL), normalize(VIEW)), 0., 1.);
-	float reflectivity = .24 + .61 * (1. - facing) * (1. - facing);
+	float reflectivity = (.16 + .64 * (1. - facing) * (1. - facing)) * mix(1., .40, evening);
 	float sky_height = (mat3(INV_VIEW_MATRIX) * reflect(-VIEW, NORMAL)).y;
-	vec3 reflected = mix(vec3(.042, .053, .053), vec3(.164, .209, .229),
+	vec3 reflected = mix(vec3(.045, .062, .065), vec3(.215, .287, .327),
 		smoothstep(-.19, .48, sky_height));
 
-	// Shallow parallax keeps the shelves behind the glass as the rider passes.
+	// 两层视差区分近处柜台和玻璃后方的货架。
 	vec2 room_ray = vec2(dot(VIEW, TANGENT) * sign(pane_normal.z), -dot(VIEW, BINORMAL));
 	vec2 offset = clamp(room_ray / max(.38, facing), vec2(-1.), vec2(1.)) * .096;
 	vec2 room_uv = uv + offset;
@@ -50,10 +50,11 @@ void fragment() {
 	float shelf_edge = 1. - smoothstep(.034, .091, min(cell.y, 1. - cell.y));
 	vec3 timber = mix(vec3(.092, .062, .039), vec3(.162, .129, .088), seed);
 	vec3 stock_color = mix(vec3(.094, .080, .062), vec3(.217, .177, .126), fract(stock * 9.8));
-	vec3 room = mix(COLOR.rgb * .52, timber, .55) * (.44 + ceiling * .46);
-	room += (stock_color * visible_stock * .63 + timber * shelf_edge * .54) * shelving * detail;
-	float counter = smoothstep(.16, .21, room_uv.y) * (1. - smoothstep(.27, .35, room_uv.y));
-	room += timber * counter * (.14 + seed * .30);
+	vec3 room = mix(COLOR.rgb * .59, timber, .51) * (.60 + ceiling * .42);
+	room += (stock_color * visible_stock * .74 + timber * shelf_edge * .61) * shelving * detail;
+	float counter_y = uv.y + offset.y * .41;
+	float counter = smoothstep(.16, .21, counter_y) * (1. - smoothstep(.27, .35, counter_y));
+	room += timber * counter * (.26 + seed * .34);
 	float edge = min(min(uv.x, 1. - uv.x), min(uv.y, 1. - uv.y));
 	room *= mix(.58, 1., smoothstep(.01, .19, edge));
 	float frame = 1. - smoothstep(.012, .028 + fwidth(uv.x), edge);
@@ -63,6 +64,6 @@ void fragment() {
 	ROUGHNESS = .26 + seed * .065 + frame * .19;
 	METALLIC = .12;
 	float lighting = .26 + .74 * smoothstep(.26, .84, seed);
-	vec3 interior_light = room * .37 + (ceiling * .63 + counter * detail * .31) * vec3(.24, .148, .073);
+	vec3 interior_light = room * .52 + (ceiling * .54 + counter * detail * .43) * vec3(.34, .194, .081);
 	EMISSION = interior_light * evening * lighting * (1. - frame) * flat_face;
 }

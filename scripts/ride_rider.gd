@@ -9,7 +9,7 @@ const CLOTH_COLORS := {
 	"Waxed textile panels": Color("#353333"), "Slate forearm reinforcement": Color("#393839"),
 	"Satin leather protection": Color("#2d2c2c"),
 }
-const GLOVE_TEXTURE_METERS := .12
+const GLOVE_TEXTURE_METERS := .087
 const HIP := Vector3(0.0, .938, .345)
 const NECK := Vector3(0.0, 1.39, .10)
 const SHOULDER := Vector3(.181, 1.265, .111)
@@ -279,6 +279,21 @@ static func _cache_glove_finishes(source: MeshInstance3D) -> void:
 	for surface: int in source.mesh.get_surface_count():
 		var finish := source.mesh.surface_get_material(surface) as StandardMaterial3D
 		var hand_finish := finish.duplicate() as StandardMaterial3D
+		# 复用皮革扫描的法线与粗糙度，护块用独立的哑光复合材料高光。
+		match finish.resource_name:
+			"Graphite glove leather":
+				hand_finish.normal_scale = 1.30
+				hand_finish.roughness = .70
+			"Reinforced palm leather":
+				hand_finish.normal_scale = .62
+				hand_finish.roughness = .83
+			"Padded knuckle leather":
+				hand_finish.albedo_color = Color("#353d43")
+				hand_finish.metallic = .11
+				hand_finish.roughness = .39
+				hand_finish.clearcoat_enabled = true
+				hand_finish.clearcoat = .22
+				hand_finish.clearcoat_roughness = .47
 		if hand_finish.albedo_texture != null:
 			hand_finish.uv1_triplanar = true
 			hand_finish.uv1_scale = Vector3.ONE / GLOVE_TEXTURE_METERS
