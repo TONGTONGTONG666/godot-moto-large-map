@@ -135,6 +135,15 @@ func _longitudinal_grip(grip: float, lean: float) -> float:
 	var lateral := minf(absf(tan(lean)) * GRAVITY, grip * .975)
 	return sqrt(maxf(0.0, grip * grip - lateral * lateral))
 
+func trail_bite(front_brake: float, speed_kph: float) -> float:
+	if limited or not front_contact.grounded:
+		return 0.0
+	return smoothstep(.05, .16, front_brake) * (1.0 - smoothstep(.31, .50, front_brake)) \
+		* smoothstep(18.0, 30.0, speed_kph)
+
+static func lateral_utilization(lean: float, grip: float) -> float:
+	return absf(tan(lean)) * GRAVITY / maxf(grip, 1.0)
+
 func front_unload(acceleration: float, wheelbase: float) -> float:
 	var height: float = _chassis.get("cg_height", CG_HEIGHT)
 	var front_at_rest: float = _chassis.get("front_weight", FRONT_STATIC)

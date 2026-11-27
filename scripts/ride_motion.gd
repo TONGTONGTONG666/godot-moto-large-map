@@ -16,19 +16,38 @@ func configure(profile: Dictionary) -> void:
 	agility = clampf(sqrt(235.0 / float(profile.mass)) * 1.43 / wheelbase, .78, 1.16)
 	lift_factor = clampf(agility * 1.48 / wheelbase * lerpf(1.08, .88, profile.suspension), .66, 1.16)
 
-func step(delta: float, request: float, speed_kph: float) -> void:
-	var speed: float = absf(speed_kph) / 3.6
-	steer = lerpf(steer, clampf(request, -1.0, 1.0), 1.0 - exp(-delta * response))
-	var lock: float = deg_to_rad(lerpf(27.0, 4.5, smoothstep(0.0, 100.0, absf(speed_kph))))
-	fork_angle = -steer * lock
-	var lateral: float = clampf(speed * speed / wheelbase * tan(fork_angle), -grip, grip)
+func step(delta: float, request: float, speed_kph: float, trail_bite: float = 0.0) -> void:
+	var road_speed := absf(speed_kph)
+	var speed := road_speed / 3.6
+	var turn_rate := response
+	if absf(request) < .08:
+		turn_rate *= 1.38
+	elif request * steer < -.02:
+		turn_rate *= 1.48
+	else:
+		turn_rate *= 1.0 - .14 * smoothstep(95.0, 155.0, road_speed)
+	var bite := sqrt(1.0 + .085 * clampf(trail_bite, 0.0, 1.0))
+	steer = lerpf(steer, clampf(request, -1.0, 1.0), 1.0 - exp(-delta * turn_rate * bite))
+	var lock := deg_to_rad(lerpf(27.0, 4.5, smoothstep(0.0, 100.0, road_speed)))
+	fork_angle = -steer * lock * bite
+	var lateral := soft_lateral_force(speed * speed / wheelbase * tan(fork_angle), grip)
 	var target_lean: float = atan(lateral / 9.81) * smoothstep(1.0, 4.0, speed)
-	lean = lerpf(lean, target_lean, 1.0 - exp(-delta * response * agility * 0.8))
+	lean = lerpf(lean, target_lean, 1.0 - exp(-delta * response * agility * .8))
 	var parking_yaw: float = speed / wheelbase * tan(fork_angle)
 	var riding_yaw: float = 9.81 * tan(lean) / maxf(speed, 1.0)
 	yaw_rate = lerpf(parking_yaw, riding_yaw, smoothstep(1.0, 4.0, speed))
 	if speed_kph < 0.0:
 		yaw_rate = -yaw_rate
+
+static func soft_lateral_force(request: float, capacity: float) -> float:
+	if capacity <= 0.0:
+		return 0.0
+	var knee := .82 * capacity
+	var magnitude := absf(request)
+	if magnitude <= knee:
+		return request
+	var reserve := capacity - knee
+	return signf(request) * (knee + reserve * tanh((magnitude - knee) / reserve))
 
 func reset() -> void:
 	steer = 0.0

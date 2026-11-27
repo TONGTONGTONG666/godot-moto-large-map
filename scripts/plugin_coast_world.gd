@@ -4,6 +4,7 @@ const Layout = preload("res://scripts/coast_layout.gd")
 const Obstacle = preload("res://scripts/roadside_obstacle.gd")
 const City = preload("res://scripts/coastal_city.gd")
 const Landmarks = preload("res://scripts/coast_landmarks.gd")
+const WorldLife = preload("res://scripts/world_life_vignettes.gd")
 const TownTraffic = preload("res://scripts/coast_traffic.gd")
 const TownRoutes = preload("res://scripts/town_routes.gd")
 const Mainland = preload("res://scripts/mainland_coast.gd")
@@ -22,6 +23,7 @@ var building: StaticBody3D
 var lookout := AABB()
 var lookout_frame := Transform3D.IDENTITY
 var landmarks: Landmarks
+var world_life: WorldLife
 var town_traffic: TownTraffic
 var town_lamps: Array[SpotLight3D] = []
 var town_glazing: Array[ShaderMaterial] = []
@@ -33,6 +35,7 @@ var american: Mainland.AmericanRoutes:
 		return regional
 var _sun: DirectionalLight3D
 var _lighting_settings: Environment
+var _sea_material: ShaderMaterial
 var _night_level := -1.0
 var _surface_cells: Dictionary = {}
 
@@ -70,6 +73,11 @@ func _ready() -> void:
 	_cliff_section()
 	_station()
 	_lookout()
+	if DisplayServer.get_name() != "headless":
+		world_life = WorldLife.new()
+		world_life.name = "WorldLifeVignettes"
+		add_child(world_life)
+		world_life.add_lookout(global_transform * lookout_frame, Layout.road_height(-44.0) - .08)
 	City.build(self)
 	_trail()
 	mainland = Mainland.new()
@@ -86,6 +94,11 @@ func _ready() -> void:
 	town_traffic = TownTraffic.new()
 	add_child(town_traffic)
 	town_traffic.setup(self)
+	if world_life != null:
+		var market := town_traffic.get_node("TownMarketSquare") as Node3D
+		var moto_store := Transform3D(Basis.IDENTITY, Vector3(300, height_at(300, -120.25), -120.25))
+		world_life.add_market(market, global_transform * moto_store)
+		world_life.add_cruisers(height_at)
 	if town_traffic.has_method("set_regional_network"):
 		town_traffic.call("set_regional_network", regional.traffic_network())
 	_flush_batches()
@@ -277,6 +290,8 @@ func weather_surface_materials() -> Array[ShaderMaterial]:
 	var surfaces := mainland.regional_roads.harbor_materials.duplicate()
 	surfaces.append_array(mainland.harbor_corridor.weather_materials)
 	surfaces.append_array(mainland.scenery.roadside_weather_materials)
+	if world_life != null:
+		surfaces.append(world_life.market_paving)
 	if is_instance_valid(regional._scenery):
 		surfaces.append_array(regional._scenery.weather_surface_materials())
 	return surfaces
@@ -287,6 +302,8 @@ func set_night_level(level: float) -> void:
 		return
 	_night_level = level
 	landmarks.set_night_level(level)
+	if world_life != null:
+		world_life.set_night_level(level)
 	if mainland.regional_roads.showcase_asphalt != null:
 		mainland.regional_roads.showcase_asphalt.set_shader_parameter("evening", level)
 	for lamp: SpotLight3D in town_lamps:
@@ -302,6 +319,7 @@ func set_night_level(level: float) -> void:
 func set_dusk(enabled: bool) -> void:
 	set_night_level(float(enabled))
 	_sun.rotation_degrees = Vector3(-9,-102,0) if enabled else Vector3(-23,-110,0)
+	set_sea_sun_direction(_sun.global_basis.z)
 	_sun.light_color = Color("#ffc393") if enabled else Color("#ffe0ae")
 	_sun.light_energy = 1.32 if enabled else 1.5
 	var panorama := _lighting_settings.sky.sky_material as PanoramaSkyMaterial
@@ -310,14 +328,22 @@ func set_dusk(enabled: bool) -> void:
 	_lighting_settings.fog_light_color = Color("#d3aaa1") if enabled else Color("#b7cbd4")
 	_lighting_settings.fog_density = .0010 if enabled else .00065
 
+func set_sea_sun_direction(direction: Vector3) -> void:
+	if _sea_material != null:
+		_sea_material.set_shader_parameter(&"sea_sun_direction", direction)
+
 func _ocean() -> void:
 	var sea := MeshInstance3D.new()
+	sea.name = "CoastalOcean"
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(13900,10000)
 	sea.position.x = 2500.0
 	sea.mesh = plane
-	var mat := ShaderMaterial.new()
-	mat.shader = load("res://assets/coast/ocean.gdshader")
+	sea.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_sea_material = ShaderMaterial.new()
+	_sea_material.shader = load("res://assets/coast/ocean.gdshader")
+	_sea_material.render_priority = -4
+	set_sea_sun_direction(_sun.global_basis.z)
 	var noise := FastNoiseLite.new()
 	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	noise.frequency = .035
@@ -329,8 +355,8 @@ func _ocean() -> void:
 	normals.as_normal_map = true
 	normals.bump_strength = 16.0
 	normals.noise = noise
-	mat.set_shader_parameter("ripple_normal",normals)
-	sea.material_override = mat
+	_sea_material.set_shader_parameter("ripple_normal",normals)
+	sea.material_override = _sea_material
 	add_child(sea)
 
 func _road_details(points: PackedVector3Array) -> void:

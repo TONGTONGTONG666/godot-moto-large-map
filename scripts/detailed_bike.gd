@@ -161,6 +161,8 @@ func _ready() -> void:
 		if _contact_trim and category in ["adv", "touring"]:
 			FleetCockpit.finish_adventure_shroud(body)
 	_prepare_finishes(category if not generated and not street_sample else "")
+	if model_path in [STREET_LAGOON, STREET_CONTACT]:
+		Street650Cockpit.finish_factory_front(front, model_path == STREET_CONTACT)
 	if model_path == SPORT_CONTACT:
 		ApexCockpit.mount(front, dial, _grips)
 	set_paint(str(profile.get("custom_paint", "")))
@@ -219,7 +221,12 @@ func _finish_street_metals() -> void:
 	for piece: MeshInstance3D in imported.find_children("*", "MeshInstance3D", true, false):
 		for surface: int in piece.mesh.get_surface_count():
 			var source := piece.get_active_material(surface) as StandardMaterial3D
-			if source == null or not finishes.has(source.resource_name):
+			if source == null:
+				continue
+			if source.resource_name == "Amber indicator lens":
+				piece.set_surface_override_material(surface, Street650Cockpit.finish_indicator_lens(source))
+				continue
+			if not finishes.has(source.resource_name):
 				continue
 			var finish_name := source.resource_name
 			if finish_name == "Cast aluminium" and piece.name in [&"front_5", &"rear_5"]:

@@ -275,6 +275,8 @@ func _cape_inn(path: Network.Path, half: float) -> void:
 	inn.position = at
 	inn.rotation.y = atan2(toward.x, toward.z) + deg_to_rad(28.0)
 	add_child(inn)
+	if _world.world_life != null:
+		_world.world_life.add_inn(inn.global_transform)
 	_frontage.reserve_lot(Rect2(Vector2(at.x, at.z), Vector2.ZERO).grow(9.0))
 	_finish_cape_architecture(inn)
 	_inn_walk(path, half, inn.global_transform * Vector3(1.04, 0.0, 6.05))
@@ -817,6 +819,8 @@ func _build_cafe(path: Network.Path, half: float) -> void:
 	model.name = "BreakwaterCoffee"
 	model.transform = Transform3D(rotation, at + Vector3.UP * .06)
 	add_child(model)
+	if _world.world_life != null:
+		_world.world_life.add_coffee(model.global_transform)
 	for piece: MeshInstance3D in model.find_children("*", "MeshInstance3D", true, false):
 		var material := piece.get_active_material(0) as StandardMaterial3D
 		if material == null:

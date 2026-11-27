@@ -7,6 +7,8 @@ const Town = preload("res://scripts/town_activities.gd")
 const TownRoutes = preload("res://scripts/town_routes.gd")
 const Navigation = preload("res://scripts/ride_navigation.gd")
 const Weather = preload("res://scripts/ride_weather.gd")
+const SkillChain = preload("res://scripts/ride_skill_chain.gd")
+const Economy = preload("res://scripts/ride_economy.gd")
 const NAV_COLOR := Color("#63dccb")
 const PASSENGER_FONT_SIZES := [16, 14, 13]
 const PASSENGER_PADDING := Vector2(18, 7)
@@ -87,6 +89,7 @@ var stopped: bool = false
 var notice: String = ""
 var flow_text := ""
 var flow_seconds := 0.0
+var skill_chain: SkillChain
 var buttons: HBoxContainer
 var event_buttons: HBoxContainer
 var event_cycle: Button
@@ -323,6 +326,8 @@ func _draw() -> void:
 	_draw_road_status(w, h, white)
 	if not stopped and flow_seconds > 0.0:
 		_draw_flow(w, h)
+	if not stopped and skill_chain != null:
+		_draw_skill_chain(w, h)
 	var passenger_frame := Rect2()
 	if not passenger_job.is_empty() and not stopped:
 		passenger_frame = _passenger_layout(w, h)
@@ -373,6 +378,45 @@ func _draw_flow(w: float, h: float) -> void:
 	draw_rect(Rect2(frame.position, Vector2(3, frame.size.y)), Color(.94, .75, .41, opacity))
 	draw_string(font, frame.position + Vector2(14, 25), flow_text, HORIZONTAL_ALIGNMENT_LEFT,
 		frame.size.x - 28.0, 15, Color(.68, .96, .88, opacity))
+
+static func skill_chain_bounds(w: float, h: float) -> Rect2:
+	if w < 284.0 or h < 122.0:
+		return Rect2()
+	return Rect2(floorf(w * .5 - 142.0), 76.0, 284.0, 46.0)
+
+func _draw_skill_chain(w: float, h: float) -> void:
+	var active := skill_chain.total_points > 0
+	if not active and skill_chain.receipt_seconds <= 0.0:
+		return
+	var frame := skill_chain_bounds(w, h)
+	if not frame.has_area():
+		return
+	var opacity := 1.0 if active else smoothstep(0.0, .55, skill_chain.receipt_seconds)
+	var interrupted := not active and skill_chain.interrupted
+	var tint := Color(1.0, .77, .39, opacity) if active else Color(.43, .93, .85, opacity)
+	if interrupted:
+		tint = Color(1.0, .58, .48, opacity)
+	draw_rect(frame, Color(.026, .055, .066, opacity * .90))
+	draw_rect(frame.grow(-.5), Color(.62, .78, .80, opacity * .23), false)
+	draw_rect(Rect2(frame.position, Vector2(4.0, frame.size.y)), tint)
+	var label := skill_chain.action_text if active else skill_chain.receipt_text
+	var score := ""
+	if active:
+		var multiplier := skill_chain.multiplier
+		var factor := "%.1f" % multiplier if is_equal_approx(multiplier, snappedf(multiplier, .1)) else "%.2f" % multiplier
+		score = "%s × %s" % [Economy.money(skill_chain.total_points), factor]
+	elif not interrupted:
+		score = Economy.money(skill_chain.receipt_points)
+	var foreground := Color(.94, .98, .96, opacity)
+	var score_width := font.get_string_size(score, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 17).x
+	draw_string(font, frame.position + Vector2(14.0, 25.0), label, HORIZONTAL_ALIGNMENT_LEFT,
+		maxf(0.0, frame.size.x - score_width - 38.0), 15, tint)
+	words(Vector2(frame.end.x - 14.0 - score_width, frame.position.y + 25.0), score, 17, foreground)
+	if active:
+		var track := Rect2(frame.position + Vector2(14.0, 36.0), Vector2(frame.size.x - 28.0, 3.0))
+		draw_rect(track, Color(.22, .36, .40, .85))
+		track.size.x *= clampf(skill_chain.chain_timer / SkillChain.CHAIN_SECONDS, 0.0, 1.0)
+		draw_rect(track, Color(.41, .89, .84))
 
 func _passenger_layout(w: float, h: float) -> Rect2:
 	var left := 24.0 + maxf(PEDALS_WIDTH, _wallet_width()) + 12.0

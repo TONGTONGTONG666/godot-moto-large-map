@@ -26,6 +26,7 @@ const Atlas = preload("res://scripts/ride_atlas.gd")
 const Navigation = preload("res://scripts/ride_navigation.gd")
 const Garage = preload("res://scripts/ride_garage.gd")
 const Economy = preload("res://scripts/ride_economy.gd")
+const SkillChain = preload("res://scripts/ride_skill_chain.gd")
 const PassengerJobs = preload("res://scripts/ride_passenger_jobs.gd")
 const Weather = preload("res://scripts/ride_weather.gd")
 const WeatherClock = preload("res://scripts/ride_weather_clock.gd")
@@ -64,6 +65,8 @@ var visual: Node3D
 var rider: Rider
 var passenger: Rider
 var camera: Camera3D
+var _chase_offset := 0.0
+var _chase_velocity := 0.0
 var hud: Control
 var engine_audio: AudioStreamPlayer
 var surface_audio: Node
@@ -98,6 +101,7 @@ var coast_tour := Tour.new()
 var town := Town.new()
 var navigation := Navigation.new()
 var economy := Economy.new()
+var skill_chain := SkillChain.new()
 var passenger_jobs := PassengerJobs.new()
 var rerun_offer: Dictionary = {}
 var _garage_entry: Dictionary = {}
@@ -585,7 +589,8 @@ func _physics_process(delta: float) -> void:
 	var bar_pressure := rider.prepare_turn(delta, controls.steer, motion.steer, speed_before)
 	var steering := stunt.control_lean(controls.steer)
 	motion.grip = turning_capacity * lerpf(1.0, .77, stunt.rear_scrub)
-	motion.step(delta, steering, signed_speed)
+	var trail_bite := dynamics.trail_bite(controls.front, signed_speed)
+	motion.step(delta, steering, signed_speed, trail_bite)
 	bike.rotation.y += (motion.yaw_rate - stunt.slip * .79) * delta
 	var old_position: Vector3 = bike.position
 	var free_ride := not ride_event.active
@@ -599,6 +604,7 @@ func _physics_process(delta: float) -> void:
 	bike.floor_constant_speed = on_grade and collision_response.recovery_time <= 0.0
 	if on_grade:
 		floor_bias = -.08
+	var landing_speed := maxf(0.0, -bike.velocity.y)
 	var resolved_speed: float = collision_response.move(bike, speed_before, float(controls.steer),
 		delta, stunt.slip, _reversing, floor_bias)
 	if _reversing:
@@ -610,7 +616,8 @@ func _physics_process(delta: float) -> void:
 	total_distance += travel.length()
 	ride_event.advance_stunt(delta, bike.position, resolved_speed, travel.length(),
 		bike.is_on_floor(), collision_response.last_impact, stunt, sound_enabled and not testing)
-	if not collision_response.last_impact.is_empty():
+	var impacted: bool = not collision_response.last_impact.is_empty()
+	if impacted:
 		stunt.reset()
 		dynamics.reset()
 		_notify(collision_response.last_impact)
@@ -636,6 +643,7 @@ func _physics_process(delta: float) -> void:
 	var fork := stunt.fork_angle(motion.fork_angle + bar_pressure)
 	visual.set_steering_angle(fork)
 	dynamics.pose_bike(delta, bike, visual, motion.lean, stunt.pitch, chatter, stunt.pitch_velocity, stunt.preload_amount)
+	_update_skill_chain(delta, old_position, ride_speed, landing_speed, impacted or out_of_bounds)
 	weather_clock.aim_headlamp(visual.transform)
 	dynamics.roll_wheels(visual, Vector3.ZERO if out_of_bounds else displacement, delta,
 		model.rear_slip, stunt.rear_scrub, controls.rear)
@@ -674,14 +682,14 @@ func _physics_process(delta: float) -> void:
 	if engine_audio != null:
 		engine_audio.update_engine(model.rpm, 0.0 if model.torque_cut else model.ecu_throttle, delta, controls.throttle)
 	if surface_audio != null:
-		var lateral_use := absf(tan(motion.lean))*Dynamics.GRAVITY/maxf(motion.grip, 1.0)
+		var lateral_use := Dynamics.lateral_utilization(motion.lean, motion.grip)
 		var scrub: float = max(smoothstep(.75, 1.04, lateral_use)*.42,
 			stunt.rear_scrub, smoothstep(.4, 6.0, model.rear_slip) * .42)
 		surface_audio.update_ride(delta, ride_speed, offroad, scrub,
 			dynamics.front_contact.grounded or dynamics.rear_contact.grounded, third_person, surface_state.x, weather.rainfall)
 		if dynamics.front_touchdown and sound_enabled:
 			surface_audio.play_touchdown(dynamics.landing_impact)
-	_update_rumble(delta)
+	_update_rumble(delta, loose_fraction)
 	notice_seconds = maxf(0.0, notice_seconds - delta)
 	_receipt_seconds = maxf(0.0, _receipt_seconds - delta)
 	var had_reward := coast_tour.reward_earned()
@@ -792,6 +800,7 @@ func _update_hud() -> void:
 	hud.notice = notice_text if notice_seconds > 0.0 else ""
 	hud.navigation = navigation
 	hud.wallet_text = "$"+Economy.money(economy.balance)
+	hud.skill_chain = skill_chain
 	hud.reward_ready = coast_tour.reward_earned() and not economy.has_reward(Economy.TOUR_REWARD_ID)
 	hud.reward_claimed = economy.has_reward(Economy.TOUR_REWARD_ID)
 	passenger_jobs.weather_text = _weather_road_text()
@@ -887,12 +896,16 @@ func _update_camera(delta: float, snap: bool = false) -> void:
 	var yaw: float = bike.rotation.y
 	var blend := 1.0 if snap else 1.0 - exp(-delta * 3.0)
 	var speed_view := smoothstep(20.0, 155.0, absf(_signed_speed_kph()))
+	var shift_kick := smoothstep(0.0, .14, model.shift_pulse)
+	if snap:
+		_chase_offset = 0.0
+		_chase_velocity = 0.0
 	if not third_person:
 		# Follow the sprung chassis for position. The rider's gaze counters some
 		# of its tilt so the road stays easy to read while leaning or lifting.
 		camera.global_position = rider.to_global(rider.eye_position()) - Vector3.UP * dynamics.road_heave * .65
 		var target_pitch := rider.cockpit_pitch + dynamics.road_pitch * .86 + stunt.pitch * .70 \
-			+ dynamics.dive * .45 - dynamics.landing_travel * .46
+			+ dynamics.dive * .45 - dynamics.landing_travel * .46 - shift_kick * .009
 		camera.rotation = Vector3(lerp_angle(camera.rotation.x, target_pitch, 1.0 if snap else 1.0 - exp(-delta * 10.0)),
 			yaw + dynamics.look_yaw + rider.gaze_yaw() * .37 + stunt.slip * .53, motion.lean * .51)
 		camera.fov = lerpf(camera.fov, lerpf(75.0, 80.0, speed_view), blend)
@@ -900,14 +913,28 @@ func _update_camera(delta: float, snap: bool = false) -> void:
 		var aim: Vector3 = visual.global_position + Vector3.UP * 1.09
 		var offset: float = -smoothstep(.06, .5, stunt.pitch) * .59 + stunt.slip * .68 + motion.lean * .12
 		var shoulder: float = .31-motion.lean*.40
-		var tail := Vector3(shoulder, lerpf(2.22,2.65,speed_view), lerpf(4.35,5.9,speed_view))
+		var longitudinal_g := dynamics.forward_acceleration / Dynamics.GRAVITY
+		var target_offset := .28 * smoothstep(0.0, .55, longitudinal_g) \
+			- .20 * smoothstep(0.0, .8, -longitudinal_g)
+		# 临界阻尼的解析步进，保证低帧率下也能平稳回位。
+		var error := _chase_offset - target_offset
+		var momentum := _chase_velocity + error * 10.0
+		var damping := exp(-delta * 10.0)
+		if not snap:
+			_chase_offset = target_offset + (error + momentum * delta) * damping
+			_chase_velocity = (_chase_velocity - momentum * 10.0 * delta) * damping
+		var tail := Vector3(shoulder, lerpf(2.22,2.65,speed_view),
+			lerpf(4.35,5.9,speed_view) + clampf(_chase_offset, -.20, .28) + shift_kick * .085)
 		var desired: Vector3 = visual.global_position + Basis(Vector3.UP, yaw+offset)*tail
 		var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(aim, desired, 1)
 		var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(query)
 		if not hit.is_empty():
 			desired = hit.position + hit.normal * 0.2
 		camera.position = desired if snap else camera.position.lerp(desired, 1.0 - exp(-delta * 8.0))
-		camera.look_at(aim-bike.global_basis.z*lerpf(1.37,2.65,speed_view), Vector3.UP)
+		var apex := clampf(dynamics.look_yaw * .9 + motion.lean * .22, -.23, .23) \
+			* smoothstep(12.0, 42.0, absf(_signed_speed_kph()))
+		var look_forward := (-bike.global_basis.z).rotated(Vector3.UP, apex)
+		camera.look_at(aim + look_forward * lerpf(1.37, 3.10, speed_view), Vector3.UP)
 		camera.fov = lerpf(camera.fov, lerpf(61.0,68.0,speed_view), blend)
 	if snap:
 		camera.reset_physics_interpolation()
@@ -934,6 +961,7 @@ func reset_bike() -> void:
 func _place_bike(at: Vector3, yaw: float) -> void:
 	_flow_lean_time = 0.0
 	_flow_corner_awarded = false
+	skill_chain.break_chain()
 	passenger_jobs.reset_parking_feedback()
 	coast_tour.clear_hold()
 	_cancel_reverse()
@@ -1518,19 +1546,30 @@ func _notify(text: String) -> void:
 	notice_text = text
 	notice_seconds = 4.0
 
-func _update_rumble(delta: float) -> void:
+func _update_skill_chain(delta: float, old_position: Vector3, speed: float, landing_speed: float,
+		disrupted: bool) -> void:
+	var stable_landing := landing_speed <= 7.0 and absf(motion.lean) < deg_to_rad(35.0) \
+		and absf(stunt.slip) < deg_to_rad(9.0)
+	skill_chain.step(delta, economy, not ride_event.active and not _reversing, disrupted, speed,
+		motion.lean, stunt, dynamics, stable_landing, old_position, bike.position, world.town_traffic)
+
+func _update_rumble(delta: float, loose_fraction: float) -> void:
 	if testing or device_id < 0:
 		return
 	rumble_time += delta
-	if rumble_time < 0.10:
+	if rumble_time < .05 and not dynamics.front_touchdown:
 		return
 	rumble_time = 0.0
-	var power: Vector2 = Feedback.strength(model.rpm, controls.throttle, controls.front, controls.rear, model.clutch_slip, model.shift_pulse, 0.45)
+	var supported := dynamics.front_contact.grounded or dynamics.rear_contact.grounded
+	var gravel := loose_fraction * smoothstep(5.0, 38.0, absf(_signed_speed_kph())) \
+		* (.55 + .3 * sin(total_distance * 7.1) + .15 * sin(total_distance * 13.7)) if supported else 0.0
+	var lateral_use := Dynamics.lateral_utilization(motion.lean, motion.grip) if supported else 0.0
+	var power := Feedback.strength(model.rpm, controls.throttle, controls.front, controls.rear,
+		model.clutch_slip, model.shift_pulse, .45, gravel, lateral_use, dynamics.landing_impact)
 	if dynamics.limited:
 		power.x = maxf(power.x, .16)
-	power.x = maxf(power.x, dynamics.landing_impact * .57)
 	power.y = maxf(power.y, stunt.rear_scrub * .53)
-	Input.start_joy_vibration(device_id, power.x, power.y, 0.14)
+	Input.start_joy_vibration(device_id, power.x, power.y, .075)
 
 func _stop_rumble() -> void:
 	if not testing and device_id >= 0:

@@ -2,6 +2,7 @@ extends RefCounted
 
 const Weather = preload("res://scripts/ride_weather.gd")
 const DaylightSky = preload("res://assets/coast/daylight_sky.gdshader")
+const LampVolume = preload("res://assets/weather/lamp_volume_cone.gdshader")
 const StormPanorama = preload("res://assets/surfaces/kloofendal_overcast_puresky_2k.hdr")
 const FORECAST := [
 	[Weather.Mode.SUNNY, 175.0],
@@ -30,6 +31,8 @@ var _weather: Weather
 var _bike: Node3D
 var _traffic: Node
 var _lamp: SpotLight3D
+var _lamp_beam: MeshInstance3D
+var _lamp_air: ShaderMaterial
 var _cockpit_fill: OmniLight3D
 var _sky: ShaderMaterial
 var _sky_phase := Vector2(-1.0, -1.0)
@@ -87,6 +90,8 @@ func setup(world: Node3D, weather: Weather, bike: Node3D, bike_layer: int = 0) -
 		_lamp.shadow_enabled = false
 		_lamp.hide()
 		bike.add_child(_lamp)
+		if DisplayServer.get_name() != "headless":
+			_mount_headlamp_beam()
 	elif _lamp.get_parent() != bike:
 		_lamp.reparent(bike, false)
 	if bike_layer != 0 and DisplayServer.get_name() != "headless":
@@ -105,6 +110,28 @@ func setup(world: Node3D, weather: Weather, bike: Node3D, bike_layer: int = 0) -
 		_cockpit_fill.light_cull_mask = bike_layer
 	aim_headlamp(Transform3D.IDENTITY)
 	set_hour(hour)
+
+func _mount_headlamp_beam() -> void:
+	var cone := CylinderMesh.new()
+	cone.height = 1.0
+	cone.top_radius = .022
+	cone.bottom_radius = 1.0
+	cone.radial_segments = 24
+	cone.cap_top = false
+	cone.cap_bottom = false
+	_lamp_air = ShaderMaterial.new()
+	_lamp_air.shader = LampVolume
+	_lamp_air.render_priority = 1
+	_lamp_beam = MeshInstance3D.new()
+	_lamp_beam.name = "RideHeadlampBeam"
+	_lamp_beam.mesh = cone
+	_lamp_beam.material_override = _lamp_air
+	_lamp_beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# 聚光灯沿本地负 Z 轴照射，锥尖略微离开灯罩。
+	_lamp_beam.transform = Transform3D(Basis(Vector3.RIGHT, PI * .5)
+		.scaled_local(Vector3(5.6, 22.0, 5.6)), Vector3(0, 0, -11.35))
+	_lamp_beam.hide()
+	_lamp.add_child(_lamp_beam)
 
 func aim_headlamp(chassis: Transform3D) -> void:
 	if is_instance_valid(_lamp):
@@ -187,6 +214,15 @@ func _update_local_lighting(harbor: float) -> float:
 	if is_instance_valid(_lamp):
 		_lamp.light_energy = (HEADLAMP_ENERGY + harbor * .75) * night_level
 		_lamp.visible = street_lamps
+	if is_instance_valid(_lamp_beam):
+		var fog := 0.0
+		if _environment != null and _environment.fog_enabled:
+			fog = smoothstep(.00062, .00255, _environment.fog_density)
+		var precipitation := maxf(_weather.rainfall, _weather._storm.y * .84)
+		var air := clampf(maxf(precipitation, fog) + _weather.morning_mist * .56, 0.0, 1.0)
+		_lamp_beam.visible = night_level > .02
+		_lamp_air.set_shader_parameter(&"night_level", night_level * lerpf(.15, .43, air))
+		_lamp_air.set_shader_parameter(&"weather_surface_state", Vector2(air, 0.0))
 	if is_instance_valid(_cockpit_fill):
 		_cockpit_fill.light_energy = .38 * night_level
 		_cockpit_fill.visible = street_lamps
@@ -214,6 +250,8 @@ func _light_day(solar: float, harbor: float) -> void:
 		var daylight_key := Color("#fff4e5").lerp(Color("#ffe3bb"), low_day)
 		_sun.light_color = Color("#a3bfce").lerp(daylight_key, day).lerp(Color("#ffc387"), horizon * .91) * tint
 		_sun.light_energy = lerpf(.18, lerpf(1.47, 1.57, harbor), day) + horizon * .25
+		if _world.has_method("set_sea_sun_direction"):
+			_world.set_sea_sun_direction(_sun.global_basis.z)
 	if _environment != null:
 		var daylight_fill := lerpf(.44, .41, harbor)
 		_environment.ambient_light_energy = lerpf(.56 + harbor * .06, daylight_fill, day)

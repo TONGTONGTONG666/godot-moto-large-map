@@ -2,13 +2,15 @@ extends Node3D
 
 const GOLD := Color("#f2c47b")
 const LIGHTHOUSE_ENERGY := 4.3
+const LampVolume := preload("res://assets/weather/lamp_volume_cone.gdshader")
 
 var stops: Array[Dictionary] = []
 var _world: Node3D
 var _materials: Dictionary = {}
-var _boats: Array[Node3D] = []
 var _lens: StandardMaterial3D
 var _lighthouse_lamp: SpotLight3D
+var _lighthouse_beam: MeshInstance3D
+var _beam_finish: ShaderMaterial
 
 func setup(world: Node3D) -> void:
 	_world = world
@@ -40,8 +42,6 @@ func setup(world: Node3D) -> void:
 			var access: PackedVector3Array = stop.access
 			_grade(access)
 			_make_stop(stop.id, stop.title, stop.clue, road_index, access, true, false, road.dirt)
-	if DisplayServer.get_name() != "headless":
-		_build_boats()
 
 func _coastal_access(angle: float) -> PackedVector3Array:
 	var point: Vector3 = _world.Layout.road_point(angle)
@@ -162,6 +162,7 @@ func _build_lighthouse(parent: Node3D) -> void:
 	_lens.emission_energy_multiplier = 0.0
 	glass.material_override = _lens
 	_lighthouse_lamp = SpotLight3D.new()
+	_lighthouse_lamp.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	_lighthouse_lamp.position = Vector3(0,9.86,0)
 	_lighthouse_lamp.rotation.x = -.14
 	_lighthouse_lamp.light_color = Color("#ffd3a1")
@@ -170,34 +171,39 @@ func _build_lighthouse(parent: Node3D) -> void:
 	_lighthouse_lamp.spot_angle = 13.0
 	_lighthouse_lamp.hide()
 	parent.add_child(_lighthouse_lamp)
+	if DisplayServer.get_name() != "headless":
+		_mount_lighthouse_beam()
 	_cylinder(parent, 10.71, 1.45, .0, 1.12, red)
 	_solid(parent, Vector3(0,4.8,0), Vector3(2.5,9.6,2.5))
 
-func _build_boats() -> void:
-	for i: int in range(3):
-		var boat := Node3D.new()
-		add_child(boat)
-		_boats.append(boat)
-		_box(boat, Vector3(0,.26,0), Vector3(2.8,1.05,7.3), Color("#346677"))
-		_box(boat, Vector3(0,.87,-.2), Vector3(2.32,.21,5.9), Color("#c2af89"))
-		_box(boat, Vector3(0,1.66,.95), Vector3(1.97,1.45,2.35), Color("#e3d6bd"))
-		_box(boat, Vector3(0,1.95,-.24), Vector3(1.75,.48,.06), Color("#354b5d"))
-		_box(boat, Vector3(0,2.95,.67), Vector3(.07,1.65,.07), Color("#bfc6bd"))
-		_box(boat, Vector3(0,3.63,.67), Vector3(.28,.14,.17), Color("#ffc88a"), true)
-	_process(0.0)
+func _mount_lighthouse_beam() -> void:
+	var cone := CylinderMesh.new()
+	cone.height = 1.0
+	cone.top_radius = .025
+	cone.bottom_radius = 1.0
+	cone.radial_segments = 24
+	cone.cap_top = false
+	cone.cap_bottom = false
+	_beam_finish = ShaderMaterial.new()
+	_beam_finish.shader = LampVolume
+	_beam_finish.render_priority = 1
+	_lighthouse_beam = MeshInstance3D.new()
+	_lighthouse_beam.name = "SouthCapeLighthouseBeam"
+	_lighthouse_beam.mesh = cone
+	_lighthouse_beam.material_override = _beam_finish
+	_lighthouse_beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_lighthouse_beam.visibility_range_end = 150.0
+	_lighthouse_beam.transform = Transform3D(Basis(Vector3.RIGHT, PI * .5)
+		.scaled_local(Vector3(9.0, 92.0, 9.0)), Vector3(0, 0, -47.0))
+	_lighthouse_beam.hide()
+	_lighthouse_lamp.add_child(_lighthouse_beam)
 
 var _water_clock := 0.0
 
 func _process(delta: float) -> void:
-	_water_clock += delta
 	if _lighthouse_lamp.visible:
-		_lighthouse_lamp.rotation.y = fposmod(_water_clock*.64,TAU)
-	for i: int in range(_boats.size()):
-		var heading := 1.0 if i != 1 else -1.0
-		var z := pingpong(_water_clock*2.6+i*185.0, 720.0)-360.0
-		var direction := 1.0 if fposmod(_water_clock*2.6+i*185.0,1440.0)<720.0 else -1.0
-		_boats[i].position = Vector3(heading*(515.0+float(i)*31), sin(_water_clock*1.1+i)*.12, z)
-		_boats[i].rotation = Vector3(sin(_water_clock*.74+i)*.03, PI if direction > 0.0 else 0.0, cos(_water_clock+i)*.028)
+		_water_clock = fposmod(_water_clock + delta * .33, TAU)
+		_lighthouse_lamp.rotation.y = _water_clock
 
 func _box(parent: Node3D, point: Vector3, size: Vector3, color: Color, glow := false) -> MeshInstance3D:
 	var mesh := BoxMesh.new()
@@ -211,6 +217,9 @@ func set_night_level(level: float) -> void:
 	_lens.emission_energy_multiplier = level
 	_lighthouse_lamp.light_energy = LIGHTHOUSE_ENERGY * level
 	_lighthouse_lamp.visible = level > 0.0
+	if is_instance_valid(_lighthouse_beam):
+		_lighthouse_beam.visible = level > .02
+		_beam_finish.set_shader_parameter(&"night_level", level * .86)
 
 func _cylinder(parent: Node3D, base: float, bottom: float, top: float, height: float, color: Color, glow := false) -> MeshInstance3D:
 	var mesh := CylinderMesh.new()

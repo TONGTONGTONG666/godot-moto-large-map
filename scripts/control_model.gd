@@ -135,8 +135,13 @@ func process_axes(raw: Array) -> Dictionary:
 		clutch = positive_axis(lt, trigger_deadzone)
 	elif layout == 2:
 		clutch = positive_axis(-ry, clutch_deadzone)
+	var steer := signed_axis(lx, steer_deadzone)
+	if comfortable_shifts:
+		# 实车骑行启用地平线中心精密微操曲线，保留原始手柄标定实验室的纯线性测量。
+		var magnitude := absf(steer)
+		steer = signf(steer) * lerpf(magnitude, pow(magnitude, 1.35), .45)
 	return {
-		"steer": signed_axis(lx, steer_deadzone),
+		"steer": steer,
 		"rear": rear,
 		"clutch": clutch,
 		"front": front,

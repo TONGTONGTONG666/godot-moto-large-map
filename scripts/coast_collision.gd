@@ -3,11 +3,15 @@ extends RefCounted
 var recovery_normal: Vector3 = Vector3.ZERO
 var recovery_time: float = 0.0
 var last_impact: String = ""
+var _rail_normal := Vector3.ZERO
+var _rail_yaw := 0.0
+var _rail_time := 0.0
 
 func reset() -> void:
 	recovery_normal = Vector3.ZERO
 	recovery_time = 0.0
 	last_impact = ""
+	_rail_time = 0.0
 
 func move(bike: CharacterBody3D, speed_kph: float, steer: float, delta: float,
 		slip: float = 0.0, reversing: bool = false, floor_bias: float = -1.0) -> float:
@@ -21,6 +25,14 @@ func move(bike: CharacterBody3D, speed_kph: float, steer: float, delta: float,
 	var planar: Vector3 = forward.rotated(Vector3.UP, slip) * speed_kph / 3.6
 	if reversing:
 		planar = -planar
+		_rail_time = 0.0
+	elif _rail_time > 0.0:
+		_rail_time = maxf(0.0, _rail_time - delta)
+		var steering_away := Vector3.UP.cross(forward).dot(_rail_normal) * steer < -.12
+		if steering_away or absf(angle_difference(bike.rotation.y, _rail_yaw)) > .65 or recovering:
+			_rail_time = 0.0
+		elif planar.dot(_rail_normal) < 0.0:
+			planar = planar.slide(_rail_normal).normalized() * planar.length()
 	if recovering:
 		# Do not let held throttle cancel the brief step away from the obstruction.
 		var into_wall: float = planar.dot(recovery_normal)
@@ -60,14 +72,20 @@ func move(bike: CharacterBody3D, speed_kph: float, steer: float, delta: float,
 		if object is Node and object.is_in_group("mainland_ground") and bike.is_on_floor() \
 				and bike.get_position_delta().dot(planar) >= planar.length_squared()*delta*.65:
 			continue
+		var incoming_speed := remaining.length()
 		remaining = remaining.slide(normal)
 		var rail: bool = object is Node and object.is_in_group("guardrail")
 		if not reversing and rail and remaining.length() > 1.0:
-			bike.rotation.y = atan2(-remaining.x,-remaining.z)
+			var shallow := smoothstep(.84, .99, remaining.length() / incoming_speed)
+			remaining *= lerpf(1.0, incoming_speed / remaining.length(), shallow * .35)
+			_rail_normal = normal
+			_rail_yaw = atan2(-remaining.x, -remaining.z)
+			_rail_time = .32
 			last_impact = "护栏擦碰 · 已沿护栏滑开"
 		else:
 			# Buildings and near-head-on impacts stop; leave a brief assisted retreat.
 			remaining = Vector3.ZERO
+			_rail_time = 0.0
 			if reversing:
 				last_impact = "倒车受阻 · 往前挪一点"
 			elif rail:
@@ -83,4 +101,6 @@ func move(bike: CharacterBody3D, speed_kph: float, steer: float, delta: float,
 		if not reversing:
 			recovery_normal = normal
 			recovery_time = .9
+	if _rail_time > 0.0:
+		bike.rotation.y = lerp_angle(bike.rotation.y, _rail_yaw, 1.0 - exp(-delta * 16.0))
 	return minf(speed_kph,remaining.length()*3.6)

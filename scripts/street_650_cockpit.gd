@@ -27,6 +27,40 @@ var _instrument_redline: float
 var _grips: Array[Node3D]
 var _contact_model: bool
 
+static func finish_factory_front(steering: Node3D, contact_model: bool) -> void:
+	var shift := Vector3(0, .065, .035) if contact_model else Vector3.ZERO
+	var shell := _textured_finish("Satin anodized mirror backs", "#3e464a", .63, .38, SurfaceDetail.STIPPLE)
+	var regions: Array[AABB] = [
+		AABB(Vector3(-.508, .324, -.188) + shift, Vector3(.158, .092, .049)),
+		AABB(Vector3(.350, .324, -.188) + shift, Vector3(.158, .092, .049)),
+	]
+	_refinish_region(steering.get_node_or_null("steer_14") as MeshInstance3D, regions, shell)
+
+	# 前灯两侧的转向灯跟随转向总成，灯壳、密封边和琥珀罩各自保留高光。
+	var alloy := _textured_finish("Turn indicator anodized housings", "#353c41", .60, .38, SurfaceDetail.STIPPLE)
+	var seal := _finish("Turn indicator rubber seals", "#242527", 0.0, .64)
+	var optic := finish_indicator_lens(_finish("Amber indicator lens", "#d48420", 0.0, .24))
+	var mounts: Dictionary[Material, SurfaceTool] = {}
+	for side: float in [-1.0, 1.0]:
+		var position := Vector3(side * .178, -.003, .211)
+		var yaw := Basis(Vector3.UP, side * .19)
+		_boss(mounts, seal, position - Vector3(side * .059, 0, .005),
+			.011, .094, Vector3(side, 0, .16).normalized(), 12, .70)
+		_oval(mounts, alloy, position, Vector3(.078, .031, .042), yaw)
+		_oval(mounts, seal, position + yaw.z * .012, Vector3(.076, .028, .028), yaw)
+		_oval(mounts, optic, position + yaw.z * .019, Vector3(.071, .024, .024), yaw)
+	_mount_mesh(steering, "StreetFrontIndicators", mounts)
+
+static func finish_indicator_lens(source: StandardMaterial3D) -> StandardMaterial3D:
+	var optic := source.duplicate() as StandardMaterial3D
+	optic.metallic = .02
+	optic.metallic_specular = .61
+	optic.roughness = .25
+	optic.clearcoat_enabled = true
+	optic.clearcoat = .84
+	optic.clearcoat_roughness = .13
+	return optic
+
 func build(dial: Node3D, grips: Array[Node3D], redline: float) -> void:
 	_grips = grips
 	_contact_model = grips[0].position.y > .22
@@ -83,7 +117,7 @@ func _refinish_controls(steering: Node3D, rubber: Material, steel: Material) -> 
 
 static func _refinish_region(part: MeshInstance3D, regions: Array[AABB], finish: Material,
 		include_connected: bool = false) -> bool:
-	if part == null or part.mesh == null or part.mesh.get_surface_count() != 1:
+	if part == null or part.mesh == null or part.mesh.get_surface_count() == 0:
 		return false
 	var arrays := part.mesh.surface_get_arrays(0)
 	var points: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
@@ -115,10 +149,13 @@ static func _refinish_region(part: MeshInstance3D, regions: Array[AABB], finish:
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	mesh.surface_set_material(0, part.get_active_material(0))
+	for surface: int in range(1, part.mesh.get_surface_count()):
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, part.mesh.surface_get_arrays(surface))
+		mesh.surface_set_material(surface, part.get_active_material(surface))
 	if finish != null:
 		arrays[Mesh.ARRAY_INDEX] = selected
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-		mesh.surface_set_material(1, finish)
+		mesh.surface_set_material(mesh.get_surface_count() - 1, finish)
 	part.mesh = mesh
 	return true
 
