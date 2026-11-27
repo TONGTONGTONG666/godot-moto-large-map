@@ -834,6 +834,41 @@ func make_tussock(seed_heads: bool) -> Node3D:
 	cluster.add_child(tuft)
 	return cluster
 
+func meadow_mesh() -> ArrayMesh:
+	var surface := SurfaceTool.new()
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 35281
+	for blade: int in 16:
+		var facing := Vector3.FORWARD.rotated(Vector3.UP, rng.randf() * TAU)
+		var root := facing * rng.randf_range(.02, .31)
+		var width := facing.cross(Vector3.UP) * rng.randf_range(.015, .029)
+		var tip := root + facing * rng.randf_range(.09, .30) + Vector3.UP * rng.randf_range(.17, .54)
+		var mid := root.lerp(tip, .52) + Vector3.UP * .032
+		var green := Color("#647149").lerp(Color("#aca76d"), rng.randf())
+		surface.set_normal((Vector3.UP + facing * .75).normalized())
+		surface.set_uv(Vector2.ZERO)
+		for point: Vector3 in [root - width, root + width, mid + width * .6,
+				root - width, mid + width * .6, mid - width * .6, mid - width * .6, mid + width * .6, tip]:
+			surface.set_color(green.darkened(.29 * (1.0 - point.y / tip.y)))
+			surface.add_vertex(point)
+	surface.set_uv(Vector2(2.0, 0.0))
+	surface.set_normal(Vector3.UP)
+	var blossom := Vector3(.06, .51, .04)
+	surface.set_color(Color("#788453"))
+	for point: Vector3 in [Vector3.LEFT * .012, Vector3.RIGHT * .012, blossom]:
+		surface.add_vertex(point)
+	for petal: int in 5:
+		var outward := Vector3.RIGHT.rotated(Vector3.UP, TAU * petal / 5.0)
+		var rim := blossom + outward * .035 + Vector3.UP * .012
+		var spread := outward.cross(Vector3.UP) * .014
+		surface.set_color(Color("#dec67c"))
+		surface.add_vertex(blossom)
+		surface.set_color(Color("#f5edcf"))
+		surface.add_vertex(rim - spread)
+		surface.add_vertex(rim + spread)
+	return surface.commit()
+
 func _vegetation_finish(height_of_snow: float) -> ShaderMaterial:
 	var finish := ShaderMaterial.new()
 	finish.shader = VEGETATION

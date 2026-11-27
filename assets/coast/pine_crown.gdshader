@@ -4,6 +4,7 @@ render_mode cull_disabled, diffuse_burley;
 #include "res://assets/weather/surface.gdshaderinc"
 
 varying vec3 branch_at;
+uniform float coast_sunlight = 1.0;
 varying float skyward;
 varying float height_on_tree;
 
@@ -11,6 +12,8 @@ void vertex() {
 	branch_at = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	skyward = normalize(MODEL_NORMAL_MATRIX * NORMAL).y;
 	height_on_tree = VERTEX.y;
+	float tip = step(0.0, UV.x) * smoothstep(0.0, 1.0, UV.y) * smoothstep(0.2, 1.7, VERTEX.y);
+	VERTEX.xz += vec2(0.014, 0.007) * tip * sin(dot(branch_at.xz, vec2(0.31, 0.17)) + TIME * 1.21);
 }
 
 void fragment() {
@@ -40,5 +43,6 @@ void fragment() {
 	ALBEDO = mix(pigment * (1.0 - wet * .21), vec3(.57, .67, .74), coat);
 	ROUGHNESS = mix(.91 - wet * .24, .84, coat);
 	SPECULAR = .22 + wet * .14;
-	BACKLIGHT = pigment * .27 * (1.0 - coat) * step(0.0, UV.x);
+	BACKLIGHT = sqrt(pigment) * vec3(.43, .48, .19) * (.15 + .85 * coast_sunlight)
+		* (.25 + .75 * clamp(UV.y, 0.0, 1.0)) * (1.0 - coat) * step(0.0, UV.x);
 }

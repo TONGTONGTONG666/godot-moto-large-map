@@ -1,6 +1,7 @@
 shader_type spatial;
 render_mode diffuse_burley, specular_schlick_ggx;
 
+uniform float coast_sunlight = 1.0;
 #include "res://assets/weather/ground_finish.gdshaderinc"
 #include "res://assets/coast/redbay_sand.gdshaderinc"
 
@@ -123,13 +124,15 @@ void fragment() {
 		vec3 scan = use_asphalt_scan ? ride_asphalt_scan(base_map, uv, footprint) : texture(base_map, uv).rgb;
 		color = scan * base_color.rgb * (0.90 + broad * 0.13 + mottling * 0.15);
 		vec2 repair = ride_repair_mask(metres, mottling, grit, footprint);
-		float traffic_polish = track * (0.042 + broad * 0.043);
+		float traffic_polish = track * (0.078 + broad * 0.065);
 		float gutter_dust = drainage * smoothstep(0.39, 0.91, mottling) * 0.17;
 		color = mix(color, color * vec3(1.12, 0.99, 0.83), gutter_dust);
 		color *= 1.0 - repair.x * (0.17 + mottling * 0.16) - repair.y * 0.31 - traffic_polish;
 		float scanned_roughness = dot(texture(roughness_map, uv), roughness_channel);
+		float facet = smoothstep(0.77, 0.98, ride_weather_hash(floor(at * 115.0)))
+			* (1.0 - smoothstep(0.002, 0.009, footprint));
 		roughness = clamp(roughness * (0.78 + scanned_roughness * 0.19)
-			- repair.x * 0.047 - track * 0.037, 0.58, 0.95);
+			- repair.x * 0.047 - track * 0.055, 0.58, 0.95) - facet * 0.21;
 		if (practice_circle_center.x != 0.0) {
 			vec2 arc = at - practice_circle_center;
 			float turn = atan(arc.y, arc.x);
@@ -232,7 +235,8 @@ void fragment() {
 			* ((1.0 - smoothstep(0.012, 0.048, footprint)) * weather.y * weather_rainfall * 0.087);
 	}
 	NORMAL = normalize(mat3(VIEW_MATRIX) * ride_ground_normal(normal, relief * relief_fade));
-	ALBEDO = color;
+	float cloud = ride_weather_noise((at + TIME * vec2(1.34, 0.57)) * 0.012);
+	ALBEDO = color * mix(1.0, mix(0.78, 1.06, smoothstep(0.2, 0.8, cloud)), coast_sunlight);
 	ROUGHNESS = roughness;
 	SPECULAR = mix(mix(base_specular, 0.39, weather.x * 0.66), 0.50,
 		smoothstep(0.0, 0.80, weather.y) * (1.0 - snow_cover));

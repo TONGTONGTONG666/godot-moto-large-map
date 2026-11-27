@@ -91,10 +91,11 @@ func _run() -> void:
 	for uniform in Optics.get_shader_uniform_list():
 		uniforms.append(uniform.name)
 	check(uniforms.has("day_lut") and uniforms.has("anamorphic_strength"), "读取着色器参数")
-	for required in ["visor_rain", "visor_travel", "visor_wind", "speed_blur", "flare_strength"]:
+	for required in ["visor_rain", "visor_travel", "visor_wind", "visor_crossflow", "speed_blur", "flare_strength"]:
 		check(uniforms.has(required), "镜头参数 %s" % required)
 	_check_optics(demo.camera, front)
 	_check_sky()
+	_check_finishes(demo.rider)
 	demo.queue_free()
 	await process_frame
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
@@ -126,6 +127,10 @@ func _check_optics(camera: Camera3D, front: Vector3) -> void:
 		check(grade._travel.x > 0.0 and grade._travel.y > 0.0 and grade._travel.z > 0.0, "雨滴随倾角、重力及风压移动")
 		grade.step(camera, 0, .4, front, true, .4, 65, 0, .02)
 		check(material.get_shader_parameter("visor_rain") == 0.0 and grade._blur == 0.0, "第三人称雨滴与低速模糊归零")
+		var parked := grade._travel
+		grade.step(camera, 0, .4, front, true, 1, 210, .5, 1)
+		grade.step(camera, 0, 0, front, false, 0, 210, .5, 1)
+		check(grade._travel == parked and grade._rain == 0.0, "第三人称暴雨和第一人称干路均停止雨滴时钟")
 		grade.step(camera, 0, .08, front, false, .08, 55, 0, 1)
 		check(grade._rain == 0.0, "降雨阈值关闭面镜")
 		grade.step(camera, 0, .4, front, false, .4, 210, 0, 1)
@@ -163,3 +168,30 @@ func _check_sky() -> void:
 		grade.step_sky(1)
 		check(sky.get_shader_parameter(parameter) == original, "还原材质初值或继承的着色器默认值")
 	grade.bind_sky(null)
+	var coast := ShaderMaterial.new()
+	coast.shader = preload("res://assets/coast/daylight_sky.gdshader")
+	coast.set_shader_parameter("aurora_strength", .47)
+	grade.bind_sky(coast)
+	grade.select(Grade.AURORA)
+	grade.step_sky(1)
+	check(grade._sky_parameter == &"aurora_boost" and is_equal_approx(coast.get_shader_parameter("aurora_boost"), 1.5)
+		and is_equal_approx(coast.get_shader_parameter("aurora_strength"), .47), "海岸极光增强独立于天气强度")
+
+func _check_finishes(rider: Node3D) -> void:
+	var garment := preload("res://assets/models/rider_jacket_fabric.gdshader")
+	check(not garment.get_shader_uniform_list().is_empty()
+		and not preload("res://assets/models/street_650_cockpit_finish.gdshader").get_shader_uniform_list().is_empty(),
+		"面料与座舱着色器可解析")
+	for part: MeshInstance3D in [rider._sleeves[0].get_node("Sleeve"), rider._sleeves[1].get_node("Sleeve"),
+			rider.find_child("Jacket", true, false)]:
+		var shell := part.get_active_material(0) as ShaderMaterial
+		check(shell != null and shell.shader == garment and shell.get_shader_parameter("sleeve") == (part.name == &"Sleeve"),
+			"实车夹克面料绑定 " + str(part.get_path()))
+	var finishes := preload("res://scripts/bike_materials.gd")
+	var factory := StandardMaterial3D.new()
+	finishes.paint(factory, "street", false)
+	var custom := factory.duplicate() as StandardMaterial3D
+	custom.albedo_color = Color.DARK_RED
+	check(factory.clearcoat_enabled and factory.normal_texture != null and factory.metallic_texture != null
+		and factory.metallic_texture == custom.metallic_texture and factory.albedo_color != custom.albedo_color,
+		"换色保留清漆和共享微粒纹理")

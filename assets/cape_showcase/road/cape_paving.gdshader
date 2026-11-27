@@ -24,6 +24,7 @@ uniform float weather_rainfall : hint_range(0.0, 1.0) = 0.0;
 uniform samplerCube cape_overcast : filter_linear_mipmap;
 uniform samplerCube cape_night : filter_linear_mipmap;
 uniform float evening = 0.0;
+uniform float coast_sunlight = 1.0;
 uniform vec3 reflection_origin;
 
 group_uniforms Markings;
@@ -143,7 +144,7 @@ void fragment() {
 		}
 		dry_roughness = mix(0.72, 0.88, texture(asphalt_roughness, base_uv).r);
 
-		float track_distance = abs(abs(abs(across) - 0.50) - 0.205);
+		float track_distance = abs(abs(abs(across) - 0.50 + (broad - 0.5) * 0.045) - 0.205);
 		track = (1.0 - smoothstep(0.032, 0.129, track_distance)) * mix(0.56, 1.0, mottling);
 		float fracture = ride_ground_noise(world_xz * 2.5 + vec2(11.0, 38.0), footprint * 2.5);
 		float chip = (grit - 0.5) * 0.041 + (fracture - 0.5) * 0.21 + (mottling - 0.5) * 0.079;
@@ -155,8 +156,10 @@ void fragment() {
 		float seam = band_coverage(abs(road.x - join_position), 0.010 + 0.006 * grit, road_pixel.x)
 			* smoothstep(0.34, 0.72, mottling);
 		color *= 1.0 - repair.y * (0.23 + grit * 0.19) - seam * 0.31;
-		color *= 1.0 - track * (0.040 + mottling * 0.074);
-		dry_roughness -= track * 0.027 + fill * (0.047 - repair.z * 0.032);
+		color *= 1.0 - track * (0.070 + mottling * 0.090);
+		float facet = smoothstep(0.77, 0.98, ride_weather_hash(floor(world_xz * 115.0)))
+			* (1.0 - smoothstep(0.002, 0.009, footprint));
+		dry_roughness -= track * 0.050 + facet * 0.21 + fill * (0.047 - repair.z * 0.032);
 
 		float frayed = ride_frayed_edge(abs(across), mottling, grit);
 		if (frayed > 0.001) {
@@ -246,7 +249,8 @@ void fragment() {
 		float sky_weight = evening * smoothstep(0.10, 0.48, ray.y);
 		RADIANCE = vec4(reflected, local_weight * smoothstep(0.015, 0.65, water) * (1.0 - cover) * (1.0 - sky_weight));
 	}
-	ALBEDO = max(color, vec3(0.0));
+	float cloud = ride_weather_noise((world_xz + TIME * vec2(1.34, 0.57)) * 0.012);
+	ALBEDO = max(color, vec3(0.0)) * mix(1.0, mix(0.78, 1.06, smoothstep(0.2, 0.8, cloud)), coast_sunlight);
 	ROUGHNESS = clamp(roughness, 0.03, 0.98);
 	SPECULAR = mix(0.43 - film * 0.055, 0.50, smoothstep(0.0, 0.80, water) * (1.0 - cover));
 	vec3 condition = vec3(film, water, cover);

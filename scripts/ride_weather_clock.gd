@@ -36,10 +36,19 @@ var _sky_phase := Vector2(-1.0, -1.0)
 var _environment: Environment
 var _sun: DirectionalLight3D
 var _cinema_bias := Vector3.ZERO
+var _sunlit_materials: Array[ShaderMaterial] = []
+var _last_sunlight := -1.0
 
 func setup(world: Node3D, weather: Weather, bike: Node3D, bike_layer: int = 0) -> void:
 	_world = world
 	_weather = weather
+	_sunlit_materials.clear()
+	_last_sunlight = -1.0
+	if weather._world_surfaces != null:
+		var surfaces := weather._world_surfaces
+		for material: ShaderMaterial in surfaces._bound_materials + surfaces._manual_materials:
+			if material.shader != null and material.shader.code.contains("uniform float coast_sunlight"):
+				_sunlit_materials.append(material)
 	_bike = bike
 	_traffic = world.get("town_traffic") if "town_traffic" in world else null
 	_environment = null
@@ -184,6 +193,11 @@ func _update_local_lighting(harbor: float) -> float:
 	return solar
 
 func _light_day(solar: float, harbor: float) -> void:
+	var sunlight := smoothstep(-.04, .23, solar) * (1.0 - smoothstep(.06, .91, cloud_cover()))
+	if sunlight != _last_sunlight:
+		for material in _sunlit_materials:
+			material.set_shader_parameter(&"coast_sunlight", sunlight)
+		_last_sunlight = sunlight
 	if is_instance_valid(_world) and _world.has_method("set_night_level"):
 		_world.set_night_level(night_level)
 	if is_instance_valid(_traffic) and _traffic.has_method("set_night_level"):

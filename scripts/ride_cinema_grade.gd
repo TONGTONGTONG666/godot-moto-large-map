@@ -18,10 +18,10 @@ const PALETTES := [
 	[Vector3(-.066,.054,.061), Vector3(-.084,.069,.081), Vector3(.134,.044,-.090), Vector3(.23,1.09,.64)],
 ]
 # 分别为日光束、夜间横向炫光和胶片溢光的峰值。
-const OPTICS := [Vector3(.19,0,.19), Vector3(0,0,.05), Vector3(0,0,.15),
+const OPTICS := [Vector3(.135,0,.145), Vector3(0,0,.05), Vector3(0,0,.15),
 	Vector3(0,0,.04), Vector3(0,0,.075), Vector3(0,0,.085), Vector3(0,.32,.10), Vector3.ZERO]
 # 面镜折射、日间鬼影与高速径向模糊的风格峰值。
-const RIDE_OPTICS := [Vector3(.90,.050,.83), Vector3(.70,0,.60), Vector3(.84,.074,1.0),
+const RIDE_OPTICS := [Vector3(.90,.039,.83), Vector3(.70,0,.60), Vector3(.84,.074,1.0),
 	Vector3(.94,0,.55), Vector3(.66,0,.48), Vector3(.78,0,.60), Vector3(.80,0,.74), Vector3.ZERO]
 # 依次叠加到天气时钟的亮度、已有辉光强度及雾光冷暖。
 const LIGHTING := [Vector3(.008,.012,.018), Vector3(-.008,0,.004), Vector3(.014,.029,.044),
@@ -161,9 +161,11 @@ func step(camera: Camera3D, night: float, cloud: float, sun: Vector3, third_pers
 		_rain = rain
 	if rain > .001:
 		var wind := smoothstep(0, 180, speed_kph)
-		_travel = (_travel + Vector3(sin(lean) * .83, .34 + .18 * wind, 1.9 * wind) * delta).posmod(128.0)
+		var crossflow := sin(lean) * .54
+		_travel = (_travel + Vector3(crossflow, .27 + .28 * wind, 1.55 * wind) * delta).posmod(128.0)
 		_finish.set_shader_parameter("visor_travel", _travel)
 		_finish.set_shader_parameter("visor_wind", wind)
+		_finish.set_shader_parameter("visor_crossflow", crossflow)
 	var blur := peaks.z * smoothstep(65, 210, speed_kph)
 	if blur != _blur:
 		_finish.set_shader_parameter("speed_blur", blur)
@@ -203,8 +205,8 @@ func _make_lut(style: int, night: bool) -> ImageTexture3D:
 				var result := Vector3.ONE * luma + (rgb - Vector3.ONE * luma) * sat
 				if style == AURORA:
 					var emerald := maxf(0.0, rgb.y - maxf(rgb.x, rgb.z))
-					var ice := maxf(0.0, rgb.z - maxf(rgb.x, rgb.y))
-					result += Vector3(-.06,.05,.18) * emerald + Vector3(.12,.04,.02) * ice
+					var violet := maxf(0.0, minf(rgb.x, rgb.z) - rgb.y)
+					result += Vector3(-.045,.048,.075) * emerald + Vector3(.11,-.018,.065) * violet
 				result += Vector3(.10,-.24,-.11) * foliage
 				var contrast := (luma - .5) * luma * (1.0 - luma) * curve.x * 3.0
 				var toe := (.032 if night else .012) * (1.0 - luma) * (1.0 - luma)

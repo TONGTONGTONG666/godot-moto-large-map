@@ -7,32 +7,66 @@ uniform float twilight = 0.0;
 uniform float overcast = 0.0;
 uniform vec3 sun_direction = vec3(-0.2, 0.5, 0.84);
 uniform float aurora_strength : hint_range(0.0, 1.5) = 0.0;
+uniform float aurora_boost : hint_range(0.0, 1.5) = 0.0;
 uniform float aurora_phase = 0.0;
 uniform float rainbow_strength : hint_range(0.0, 1.0) = 0.0;
 
-vec3 curtain(float azimuth, float altitude, float phase, float base) {
-	float fold = sin(azimuth * 3.0 + phase);
-	float height = altitude - (base + 0.09 * fold + 0.035 * sin(azimuth * 9.0 - phase));
-	float veil = smoothstep(-0.025, 0.018, height) * (1.0 - smoothstep(0.02, 0.32, height));
-	float fibers = 0.66 + 0.34 * sin(azimuth * 68.0 + 5.0 * fold + 1.8 * height);
-	vec3 hue = mix(vec3(0.08, 0.91, 0.39), vec3(0.12, 0.73, 0.86), smoothstep(0.0, 0.10, height));
-	hue = mix(hue, vec3(0.64, 0.26, 0.91), smoothstep(0.10, 0.23, height));
-	return hue * (veil * fibers * fibers);
+vec3 sky_hash(vec2 cell) {
+	vec3 seed = fract(cell.xyx * vec3(.1031, .1030, .0973));
+	seed += dot(seed, seed.yzx + 33.33);
+	return fract((seed.xxy + seed.yzz) * seed.zyx);
+}
+
+float cloud_noise(vec2 point) {
+	vec2 cell = floor(point);
+	vec2 blend = smoothstep(vec2(0.0), vec2(1.0), fract(point));
+	return mix(mix(sky_hash(cell).x, sky_hash(cell + vec2(1, 0)).x, blend.x),
+		mix(sky_hash(cell + vec2(0, 1)).x, sky_hash(cell + vec2(1)).x, blend.x), blend.y);
+}
+
+float cloud_fbm(vec2 point) {
+	return .66 * cloud_noise(point) + .34 * cloud_noise(vec2(point.y, -point.x) * 2.16 + 9.4);
+}
+
+vec3 aurora_silk(vec3 ray) {
+	vec2 p = ray.xz / (ray.y + 0.14);
+	p = vec2(dot(p, vec2(.80, .60)), dot(p, vec2(-.60, .80)));
+	vec2 drift = .23 * vec2(cos(aurora_phase), sin(aurora_phase));
+	float warp = cloud_fbm(p * .68 + drift) - .5;
+	vec3 silk = vec3(0.0);
+	for (int layer = 0; layer < 5; layer++) {
+		float height = float(layer) * .25;
+		vec2 plane = p * (1.0 + .34 * height);
+		float course = plane.x + .85 * warp + drift.x;
+		float axis = 1.12 * sin(course * 1.32) + .38 * sin(course * 2.13 + .57) + 1.25 * warp;
+		float distance_to_sheet = min(abs(plane.y - axis - 1.32), abs(plane.y - .73 * axis + 2.18) * 1.32);
+		float width = .095 + .25 * height;
+		if (distance_to_sheet >= width) {
+			continue;
+		}
+		float ribbon = 1.0 - smoothstep(.018, width, distance_to_sheet);
+		float fiber = cloud_noise(vec2(course * 14.0 + 3.0 * warp, plane.y * .95 + drift.y));
+		vec3 tint = mix(vec3(.055, 1.02, .42), vec3(.075, .78, .73), smoothstep(0.0, .33, height));
+		tint = mix(tint, mix(vec3(.54, .19, .87), vec3(.93, .34, .63), fiber), smoothstep(.27, .85, height));
+		silk += tint * ribbon * (.28 + .72 * fiber) * mix(.56, .10, height);
+	}
+	return silk;
 }
 
 vec3 night_sky(vec3 ray) {
-	float azimuth = dot(ray.xz, vec2(0.86, -0.51));
-	vec3 ribbons = curtain(azimuth, ray.y, aurora_phase, 0.23);
-	ribbons += 0.46 * curtain(dot(ray.xz, vec2(0.62, 0.78)), ray.y, -aurora_phase, 0.45);
-	float band = 1.0 - smoothstep(0.0, 0.20, abs(dot(ray, vec3(0.65, 0.48, -0.59))));
-	vec2 grid = ray.xz * (318.0 / (1.0 + ray.y));
-	vec3 seed = fract(floor(grid).xyx * vec3(0.1031, 0.1030, 0.0973));
-	seed += dot(seed, seed.yzx + 33.33);
-	vec3 random = fract((seed.xxy + seed.yzz) * seed.zyx);
+	vec2 dome = ray.xz / (1.0 + ray.y);
+	float dust = cloud_fbm(dome * 11.0);
+	float band = 1.0 - smoothstep(.012, .22, abs(dot(ray, vec3(.65, .48, -.59)) + .11 * (dust - .5)));
+	vec2 grid = dome * 318.0;
+	vec3 random = sky_hash(floor(grid));
 	vec2 offset = fract(grid) - (0.25 + random.xy * 0.50);
-	float stars = (1.0 - smoothstep(0.001, 0.047, dot(offset, offset)))
+	float radius = mix(.095, .23, random.y * random.y);
+	float stars = (1.0 - smoothstep(.001, radius * radius, dot(offset, offset)))
 		* smoothstep(0.90 - band * 0.12, 1.0, random.z);
-	return ribbons * 0.58 + vec3(0.69, 0.80, 1.0) * (stars * 1.4 + band * band * (0.022 + 0.022 * random.x));
+	vec3 star = mix(vec3(.64, .78, 1.0), vec3(1.0), smoothstep(.08, .50, random.x));
+	star = mix(star, vec3(1.0, .84, .61), smoothstep(.67, .96, random.x));
+	return aurora_silk(ray) + star * stars * (.55 + random.z * random.z)
+		+ mix(vec3(.045,.059,.10), vec3(.12,.095,.13), dust) * band * band * smoothstep(.22,.78,dust);
 }
 
 vec3 rainbow_arc(float cosine) {
@@ -44,7 +78,7 @@ vec3 rainbow_arc(float cosine) {
 		opacity = 0.52;
 	} else if (cosine > 0.60182 && cosine < 0.64279) {
 		spectral = (cosine - 0.60182) / 0.04097;
-		opacity = 0.085;
+		opacity = 0.095;
 	} else {
 		return vec3(0.0);
 	}
@@ -66,6 +100,25 @@ void sky() {
 	vec3 sunset = mix(vec3(.66, .38, .21), vec3(1.12, .56, .22), sun_facing);
 	vec3 color = clouds * tint * mix(.24, .68, daylight);
 	color += (blue_hour * .08 + sunset * (.18 + sun_facing * .68) * near_horizon) * twilight;
+	if (daylight > .18 && overcast < .98 && altitude > .025) {
+		vec3 solar = LIGHT0_ENABLED ? LIGHT0_DIRECTION : sun_direction;
+		float facing = max(0.0, dot(EYEDIR, solar));
+		vec2 plane = EYEDIR.xz / (altitude + .19);
+		vec2 wind = plane + solar.xz * 1.8;
+		float bend = cloud_noise(wind * .74);
+		float cirrus = smoothstep(.53, .84, cloud_fbm(vec2(wind.x * 1.3, wind.y * 9.0 + bend * 3.4)));
+		float rim = 0.0;
+		if (facing > .70) {
+			vec3 tangent = solar - EYEDIR * facing;
+			float radial = max(.12, length(EYEDIR.xz));
+			vec2 delta = vec2(dot(vec2(EYEDIR.z, -EYEDIR.x), tangent.xz) / (TAU * radial * radial),
+				-tangent.y / (PI * radial));
+			vec3 lit = texture(panorama, SKY_COORDS + .025 * delta).rgb;
+			rim = clamp(dot(clouds - lit, vec3(.2126,.7152,.0722)), 0.0, 1.8) * smoothstep(.70, .97, facing);
+		}
+		color += (cirrus * vec3(.080,.086,.095) + rim * vec3(.72,.68,.60))
+			* daylight * (1.0 - overcast) * smoothstep(.025,.16,altitude);
+	}
 	if (overcast > 0.0) {
 		// The visible clouds and the cubemap reflections share the HDR panorama.
 		vec2 storm_uv = vec2(fract(SKY_COORDS.x + 0.196), SKY_COORDS.y);
@@ -86,8 +139,9 @@ void sky() {
 		color = mix(color, storm, overcast);
 	}
 	float night_vis = 1.0 - smoothstep(0.18, 0.58, daylight);
-	if (aurora_strength > 0.0 && night_vis > 0.001 && EYEDIR.y > 0.04) {
-		color += night_sky(EYEDIR) * (aurora_strength * night_vis * smoothstep(0.04, 0.17, altitude));
+	float aurora = max(aurora_strength, aurora_boost);
+	if (aurora > 0.0 && night_vis > 0.001 && EYEDIR.y > 0.04) {
+		color += night_sky(EYEDIR) * (aurora * night_vis * smoothstep(0.04, 0.17, altitude));
 	}
 	if (rainbow_strength > 0.0 && EYEDIR.y > 0.0) {
 		float cloud_light = dot(clouds, vec3(0.2126, 0.7152, 0.0722));

@@ -17,6 +17,7 @@ uniform sampler2D scrub : source_color, repeat_enable, filter_linear_mipmap_anis
 uniform sampler2D scrub_normal_map : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
 uniform vec4 paint : source_color = vec4(0.8, 0.77, 0.67, 1.0);
 uniform bool textured_walk;
+uniform float coast_sunlight = 1.0;
 
 varying vec3 position_world;
 varying vec3 normal_world;
@@ -116,13 +117,15 @@ void fragment() {
 		color = scan * paint.rgb * (0.90 + broad * 0.13 + mottling * 0.15);
 		vec2 road = mat2(vec2(0.932, 0.362), vec2(-0.362, 0.932)) * at;
 		vec2 repair = ride_repair_mask(road, mottling, grain, footprint);
-		track = (1.0 - smoothstep(0.025, 0.135, abs(abs(abs(across) - 0.50) - 0.17))) * finish;
-		color *= 1.0 - repair.x * (0.21 + mottling * 0.15) - repair.y * 0.26 - track * 0.046;
+		track = (1.0 - smoothstep(0.025, 0.135, abs(abs(abs(across) - 0.50 + (broad - 0.5) * 0.045) - 0.17))) * finish;
+		color *= 1.0 - repair.x * (0.21 + mottling * 0.15) - repair.y * 0.26 - track * (0.07 + mottling * 0.08);
 		if (edge > 0.001) {
 			vec3 stones = texture(gravel, stone_uv).rgb * vec3(0.83, 0.74, 0.63);
 			color = mix(color, stones, edge * finish * (0.36 + grain * 0.35));
 		}
-		roughness = 0.73 + texture(asphalt_roughness, uv).r * 0.14 - repair.x * 0.033 - track * 0.029;
+		float facet = smoothstep(0.77, 0.98, ride_weather_hash(floor(at * 115.0)))
+			* (1.0 - smoothstep(0.002, 0.009, footprint));
+		roughness = 0.73 + texture(asphalt_roughness, uv).r * 0.14 - repair.x * 0.033 - track * 0.05 - facet * 0.21;
 		roughness = mix(roughness, 0.94, edge * finish * 0.51);
 		permeability += edge * finish * 0.28;
 		if (relief_fade > 0.0) {
@@ -140,7 +143,8 @@ void fragment() {
 			* ((1.0 - smoothstep(0.012, 0.048, footprint)) * weather.y * weather_rainfall * 0.087);
 	}
 	NORMAL = normalize(mat3(VIEW_MATRIX) * ride_ground_normal(normal, relief * relief_fade));
-	ALBEDO = color;
+	float cloud = ride_weather_noise((at + TIME * vec2(1.34, 0.57)) * 0.012);
+	ALBEDO = color * mix(1.0, mix(0.78, 1.06, smoothstep(0.2, 0.8, cloud)), coast_sunlight);
 	ROUGHNESS = roughness;
 	SPECULAR = mix(mix(0.42, 0.29, permeability), 0.50,
 		smoothstep(0.0, 0.80, weather.y) * (1.0 - weather.z));

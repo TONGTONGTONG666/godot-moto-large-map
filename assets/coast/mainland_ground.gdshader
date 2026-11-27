@@ -11,6 +11,7 @@ uniform sampler2D scrub_normal_map : hint_normal, repeat_enable, filter_linear_m
 uniform sampler2D stone_normal_map : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
 uniform vec2 dune_center;
 uniform vec2 quarry_center;
+uniform float coast_sunlight = 1.0;
 
 varying vec3 ground_position;
 varying vec3 ground_normal;
@@ -200,7 +201,8 @@ void fragment() {
 		relief *= detail * ride_weather_relief(weather) * (1.0 - sand_cover * 0.58);
 		NORMAL = normalize(mat3(VIEW_MATRIX) * (n + relief - n * dot(n, relief)));
 	}
-	ALBEDO = color;
+	float cloud = ride_weather_noise((p.xz + TIME * vec2(1.34, 0.57)) * 0.012);
+	ALBEDO = color * mix(1.0, mix(0.78, 1.06, smoothstep(0.2, 0.8, cloud)), coast_sunlight);
 	ROUGHNESS = roughness;
 	SPECULAR = mix(0.33, 0.24, max(scrub_cover, sand_cover));
 }

@@ -62,6 +62,7 @@ void fragment() {
 	float specular = 0.5;
 	float burnish = 0.0;
 	float residue = 0.0;
+	float polish_coat = 0.0;
 	if (finish_kind == 0) {
 		float side = sign(point.x);
 		vec3 offset = point - vec3(side * grip_center.x, grip_center.yz);
@@ -135,6 +136,11 @@ void fragment() {
 		burnish = edge_mask.x * smoothstep(0.38, 0.72, polish);
 		residue = edge_mask.y * smoothstep(0.25, 0.68, polish);
 		if (finish_kind == 5) {
+			float facets = smoothstep(.64, .90, grain_at(face * 780.0 + 3.7));
+			relief += .00018 * facets;
+			roughness -= .12 * facets;
+			brightness += .075 * facets;
+			polish_coat = .24 + .14 * polish;
 			float clamp_joint = abs(abs(abs(point.x) - 0.065) - 0.016);
 			float clamp_residue = 1.0 - smoothstep(0.0015, 0.008, clamp_joint);
 			residue = clamp_residue * (0.18 + 0.58 * smoothstep(0.33, 0.73, polish));
@@ -151,4 +157,6 @@ void fragment() {
 	METALLIC = metal * (1.0 - 0.27 * residue);
 	ROUGHNESS = clamp(roughness - 0.13 * burnish + 0.21 * residue, 0.12, 0.95);
 	SPECULAR = specular;
+	CLEARCOAT = polish_coat;
+	CLEARCOAT_ROUGHNESS = .15;
 }

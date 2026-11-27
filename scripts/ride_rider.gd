@@ -2,6 +2,13 @@ extends Node3D
 ## Riding suit and full-face helmet from Blender. Limbs pose around the bike's controls.
 const GloveAsset = preload("res://scripts/street_650_cockpit.gd")
 const MODEL := "res://assets/models/coast_rider.glb"
+const FABRIC := preload("res://assets/models/rider_jacket_fabric.gdshader")
+const CLOTH_COLORS := {
+	"Storm blue sleeve nylon": Color("#443b37"), "Graphite riding leather": Color("#403834"),
+	"Graphite sleeve gusset": Color("#303133"), "Stretch fabric inserts": Color("#323338"),
+	"Waxed textile panels": Color("#353333"), "Slate forearm reinforcement": Color("#393839"),
+	"Satin leather protection": Color("#2d2c2c"),
+}
 const GLOVE_TEXTURE_METERS := .12
 const HIP := Vector3(0.0, .938, .345)
 const NECK := Vector3(0.0, 1.39, .10)
@@ -193,12 +200,11 @@ func setup_passenger(profile: Dictionary) -> void:
 	var jacket := suit.get_node_or_null("JacketRig/Skeleton3D/Jacket") as MeshInstance3D
 	if jacket == null:
 		jacket = suit.get_node("Jacket") as MeshInstance3D
-	# Keep the seams and plating from the rider mesh. Change the main leather.
 	for index: int in jacket.mesh.get_surface_count():
-		var finish := jacket.mesh.surface_get_material(index) as StandardMaterial3D
-		if finish != null and finish.resource_name.contains("Graphite"):
-			var alternate := finish.duplicate() as StandardMaterial3D
-			alternate.albedo_color = Color("#3e4137")
+		var finish := jacket.get_active_material(index) as ShaderMaterial
+		if finish != null and finish.resource_name == "Graphite riding leather":
+			var alternate := finish.duplicate() as ShaderMaterial
+			alternate.set_shader_parameter("cloth_color", Color("#3e4137"))
 			jacket.set_surface_override_material(index, alternate)
 	var sleeves := _sleeve_pair(suit)
 	var gloves := _pair(suit, "Glove")
@@ -229,6 +235,18 @@ static func _make_suit() -> Node3D:
 		assert(status == OK, "Cannot load the riding suit mesh")
 		_filter_garment_maps(state.get_materials())
 		var model := document.generate_scene(state)
+		for part_name in ["Sleeve", "Jacket"]:
+			var part := model.find_child(part_name, true, false) as MeshInstance3D
+			for index in part.mesh.get_surface_count():
+				var fabric_name := part.mesh.surface_get_material(index).resource_name
+				if CLOTH_COLORS.has(fabric_name):
+					var fabric := ShaderMaterial.new()
+					fabric.shader = FABRIC
+					fabric.resource_name = fabric_name
+					fabric.set_shader_parameter("cloth_color", CLOTH_COLORS[fabric_name])
+					fabric.set_shader_parameter("sleeve", part_name == "Sleeve")
+					fabric.set_shader_parameter("guard_panel", fabric_name == "Satin leather protection")
+					part.set_surface_override_material(index, fabric)
 		_cache_glove_finishes(model.get_node("Glove") as MeshInstance3D)
 		_model_scene = PackedScene.new()
 		_model_scene.pack(model)

@@ -5,6 +5,8 @@ const Network = preload("res://scripts/regional_traffic_network.gd")
 const RoadData = preload("res://scripts/american_routes.gd")
 const TireDynamics = preload("res://scripts/ride_dynamics.gd")
 const Frontage = preload("res://scripts/harbor_frontage.gd")
+const LivingFX = preload("res://scripts/coastal_living_fx.gd")
+const LampVolume = preload("res://assets/weather/lamp_volume_cone.gdshader")
 const ROADS := ["us20_cape", "i86_beacon_harbor", "beacon_harbor_access", "beacon_harbor_ave_2_2"]
 const CELL := 64.0
 const LAMP_FADE_BEGIN := 120.0
@@ -39,6 +41,9 @@ var _frontage: Frontage
 var _road_bounds: Array[Dictionary] = []
 var _placements: Dictionary = {}
 var _lights: Dictionary[Light3D, float] = {}
+var _cone_poses: Array[Transform3D] = []
+var _cones: MultiMeshInstance3D
+var _cone_finish := ShaderMaterial.new()
 var _inn_glow: Dictionary[StandardMaterial3D, float] = {}
 var _cape_finishes: Dictionary[StandardMaterial3D, ShaderMaterial] = {}
 var _steel := StandardMaterial3D.new()
@@ -87,7 +92,10 @@ func build(world: Node3D, segments: Array[Dictionary]) -> void:
 				_cape_headlands(path, half)
 				_verge(path, half, rng, true)
 				_cape_shore(path, half, rng)
-				_cape_surf()
+				_cape_meadow(path, half)
+				var living := LivingFX.new()
+				add_child(living)
+				weather_materials.append(living.build(path, _cape_surf(), world))
 				_redbay_reefs()
 				_street_lamp(path, 150.0, half + 3.05, 1.0, 5.2)
 				_street_lamp(path, 206.0, half + 3.35, -1.0, 5.6)
@@ -116,6 +124,7 @@ func build(world: Node3D, segments: Array[Dictionary]) -> void:
 				for station: int in [19, 61]:
 					_street_lamp(path, station, half + 1.78, -1.0 if station == 19 else 1.0, 5.6)
 	_frontage.flush()
+	_build_cones()
 	_flush_plants()
 	weather_materials.append_array(_frontage.weather_materials)
 	_placements.clear()
@@ -126,6 +135,9 @@ func set_night(enabled: bool) -> void:
 	set_night_level(float(enabled))
 
 func set_night_level(level: float) -> void:
+	if is_instance_valid(_cones):
+		_cones.visible = level > 0.0
+		_cone_finish.set_shader_parameter(&"night_level", level)
 	_lamp_lens.emission_energy_multiplier = LAMP_LENS_EMISSION * level
 	_reflector.emission_energy_multiplier = REFLECTOR_EMISSION * level
 	_frontage.set_night_level(level)
@@ -223,6 +235,33 @@ func _cape_shore(path: Network.Path, half: float, rng: RandomNumberGenerator) ->
 			_plant("shore_pine" if tree % 3 == 2 else "trees", at,
 				rng.randf_range(3.7, 7.4), rng.randf_range(.73, 1.17), rng)
 
+func _cape_meadow(path: Network.Path, half: float) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 34162
+	var poses: Array[Transform3D] = []
+	for station in range(30, 141):
+		for side: float in [-1.0, 1.0]:
+			for row in 6:
+				var along := station + rng.randf_range(-.5, .5)
+				if side > 0.0 and absf(along - 77.55) < 3.6:
+					continue
+				var width := rng.randf_range(.66, 1.34)
+				var offset := half + 4.2 + row * 1.26 + rng.randf_range(-.25, .75)
+				var at := _roadside(path, along, side * offset)
+				if at.y < .6 or _blocked_plant(Vector2(at.x, at.z), width * .65, true):
+					continue
+				var rise_x := float(_world.height_at(at.x + .35, at.z)) - at.y
+				var rise_z := float(_world.height_at(at.x, at.z + .35)) - at.y
+				var normal := Vector3(-rise_x, .35, -rise_z).normalized()
+				if normal.y < .72:
+					continue
+				var basis := Basis(Quaternion(Vector3.UP, normal)) * Basis(Vector3.UP, rng.randf_range(0, TAU))
+				basis = basis.scaled_local(Vector3(width, width * rng.randf_range(.71, 1.25), width))
+				poses.append(Transform3D(basis, at - Vector3.UP * .015))
+	if not poses.is_empty():
+		add_child(LivingFX.make_batch("CapeMeadow", _frontage.meadow_mesh(), _frontage._vegetation_finish(.39),
+			poses, 185.0, .12))
+
 func _cape_inn(path: Network.Path, half: float) -> void:
 	var inn := CAPE_INN.instantiate() as Node3D
 	var along := CAPE_INN_STATION
@@ -289,6 +328,7 @@ func _cape_cottages(path: Network.Path, half: float) -> void:
 		stoop.omni_range = 4.7
 		stoop.omni_attenuation = 1.35
 		_add_light(stoop, .95)
+		_cone_at(entry, Vector3.DOWN, 2.1)
 		var collider := StaticBody3D.new()
 		collider.name = "CottageWalls"
 		collider.add_to_group("large_building")
@@ -464,7 +504,8 @@ func _redbay_reefs() -> void:
 				break
 			previous = height
 
-func _cape_surf() -> void:
+func _cape_surf() -> PackedVector2Array:
+	var shore := PackedVector2Array()
 	var ribbon := SurfaceTool.new()
 	ribbon.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var previous := Vector2.ZERO
@@ -481,6 +522,7 @@ func _cape_surf() -> void:
 				break
 			upper = lower
 		if edge != Vector2.ZERO and previous != Vector2.ZERO and absf(edge.y - previous.y) < 5.5:
+			shore.append(edge)
 			var outward := Vector2(edge.y - previous.y, previous.x - edge.x).normalized()
 			if (x-START_X) % 18 == 4 and x < 4550:
 				var toe := edge+outward*(2.8+1.3*sin(x*.19))
@@ -510,6 +552,7 @@ func _cape_surf() -> void:
 	# The ocean is also a transparent pass because it samples the depth buffer.
 	surf.material_override.render_priority = 1
 	add_child(surf)
+	return shore
 
 func _approach_hillside(path: Network.Path, half: float) -> void:
 	var rng := RandomNumberGenerator.new()
@@ -650,21 +693,8 @@ func _plant(kind: String, at: Vector3, width: float, height_scale: float, rng: R
 	if at.y < (-1.2 if kind == "reef" else -.35) or width < .15:
 		return
 	var radius := 1.25 if kind in ["trees", "pine", "shore_pine", "ridge_pine"] else .52 * width
-	var flat := Vector2(at.x, at.z)
-	if _cafe_clearance.has_area() and _cafe_clearance.grow(radius).has_point(flat):
+	if _blocked_plant(Vector2(at.x, at.z), radius, check_lots):
 		return
-	if check_lots and _frontage.clearance_at(flat, radius):
-		return
-	for road: Dictionary in _road_bounds:
-		if not road.bounds.has_point(flat):
-			continue
-		var points: PackedVector3Array = road.points
-		var margin := float(road.edge) + .48 + radius
-		for index: int in range(1, points.size()):
-			var a := Vector2(points[index - 1].x, points[index - 1].z)
-			var b := Vector2(points[index].x, points[index].z)
-			if flat.distance_squared_to(Geometry2D.get_closest_point_to_segment(flat, a, b)) < margin * margin:
-				return
 	if not _placements.has(kind):
 		_placements[kind] = {}
 	var cell := Vector2i(floori(at.x / CELL), floori(at.z / CELL))
@@ -677,6 +707,23 @@ func _plant(kind: String, at: Vector3, width: float, height_scale: float, rng: R
 	var tint := Color.WHITE.lerp(weathered, rng.randf_range(.04, .46))
 	at.y -= width * .18 if kind == "crag" else minf(.13, .037 * width)
 	buckets[cell].append([Transform3D(basis, at), tint])
+
+func _blocked_plant(flat: Vector2, radius: float, check_lots: bool) -> bool:
+	if _cafe_clearance.has_area() and _cafe_clearance.grow(radius).has_point(flat):
+		return true
+	if check_lots and _frontage.clearance_at(flat, radius):
+		return true
+	for road: Dictionary in _road_bounds:
+		if not road.bounds.has_point(flat):
+			continue
+		var points: PackedVector3Array = road.points
+		var margin := float(road.edge) + .48 + radius
+		for index: int in range(1, points.size()):
+			var start := Vector2(points[index - 1].x, points[index - 1].z)
+			var end := Vector2(points[index].x, points[index].z)
+			if flat.distance_squared_to(Geometry2D.get_closest_point_to_segment(flat, start, end)) < margin * margin:
+				return true
+	return false
 
 func _flush_plants() -> void:
 	for kind: String in _placements:
@@ -968,7 +1015,34 @@ func _light(at: Vector3, aim: Vector3, energy: float, reach: float, angle: float
 	lamp.shadow_enabled = false
 	_add_light(lamp, energy)
 	lamp.look_at(aim, Vector3.UP)
+	var height := clampf(at.y - float(_world.height_at(at.x, at.z)), .55, 7.0)
+	var throw_xz := Vector3(aim.x - at.x, 0.0, aim.z - at.z).limit_length(height * .48)
+	_cone_at(at, throw_xz + Vector3.DOWN * height, height)
 	return lamp
+
+func _cone_at(apex: Vector3, axis: Vector3, height: float) -> void:
+	var direction := axis.normalized()
+	var length := height / maxf(.1, -direction.y)
+	var radius := height * .48
+	var basis := Basis(Quaternion(Vector3.DOWN, direction)).scaled_local(Vector3(radius, length, radius))
+	_cone_poses.append(Transform3D(basis, apex + direction * length * .5))
+
+func _build_cones() -> void:
+	if _cone_poses.is_empty():
+		return
+	var mesh := CylinderMesh.new()
+	mesh.height = 1.0
+	mesh.top_radius = .025
+	mesh.bottom_radius = 1.0
+	mesh.radial_segments = 16
+	mesh.rings = 0
+	mesh.cap_top = false
+	mesh.cap_bottom = false
+	_cone_finish.shader = LampVolume
+	weather_materials.append(_cone_finish)
+	_cones = LivingFX.make_batch("HarborLampCones", mesh, _cone_finish, _cone_poses, 0.0)
+	add_child(_cones)
+	_cone_poses.clear()
 
 func _add_light(lamp: Light3D, energy: float) -> void:
 	lamp.distance_fade_enabled = true

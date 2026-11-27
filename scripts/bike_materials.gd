@@ -42,6 +42,8 @@ const INSTRUMENT_GLASS := [
 static var _wheel_finishes: Dictionary[int, ShaderMaterial]
 static var _surface_normal: NoiseTexture2D
 static var _surface_roughness: NoiseTexture2D
+static var _flake_metal: ImageTexture
+static var _flake_normals: ImageTexture
 
 static func paint(material: StandardMaterial3D, category: String, satin: bool, model_space := false) -> void:
 	var finish := Vector3(.48, .27, .36)
@@ -50,14 +52,47 @@ static func paint(material: StandardMaterial3D, category: String, satin: bool, m
 		"dirt", "motard": finish = Vector3(.29, .34, .43)
 		"adv", "touring": finish = Vector3(.40, .30, .38)
 	material.clearcoat_enabled = true
-	material.clearcoat = finish.x * .60 if satin else .70 + finish.x * .34
-	material.clearcoat_roughness = finish.y + .11 if satin else .04 + finish.y * .20
-	material.roughness = finish.z + .085 if satin else .13 + finish.z * .29
+	material.clearcoat = finish.x * .60 if satin else .76 + finish.x * .32
+	material.clearcoat_roughness = finish.y + .11 if satin else .035 + finish.y * .16
+	material.roughness = finish.z + .085 if satin else .17 + finish.z * .27
 	material.metallic = minf(material.metallic, .12 if satin else .21)
 	material.metallic_specular = .40
-	if model_space:
+	if not satin and material.metallic_texture == null:
+		_apply_pearl(material, model_space)
+	elif model_space:
 		_surface_grain(material, 15.0, .14)
 		_roughness_variation(material)
+
+static func _apply_pearl(material: StandardMaterial3D, model_space: bool) -> void:
+	if _flake_metal == null:
+		# 超细汽车级金属珠光微粒：保持清漆镜面纯净，仅在高光带透出细腻微闪，避免近景粗暗斑
+		var metal_map := Image.create_empty(256, 256, false, Image.FORMAT_R8)
+		var normals := Image.create_empty(256, 256, false, Image.FORMAT_RGB8)
+		metal_map.fill(Color(.48, 0, 0))
+		normals.fill(Color(.5, .5, 1.0))
+		var scatter := RandomNumberGenerator.new()
+		scatter.seed = 382719
+		for flake in 7200:
+			var pixel := Vector2i(scatter.randi_range(0, 255), scatter.randi_range(0, 255))
+			var facet := Vector3(scatter.randf_range(-.11, .11), scatter.randf_range(-.11, .11), 1.0).normalized()
+			metal_map.set_pixelv(pixel, Color(scatter.randf_range(.58, .82), 0, 0))
+			normals.set_pixelv(pixel, Color(.5 + .5 * facet.x, .5 + .5 * facet.y, .5 + .5 * facet.z))
+		metal_map.generate_mipmaps()
+		normals.generate_mipmaps(true)
+		_flake_metal = ImageTexture.create_from_image(metal_map)
+		_flake_normals = ImageTexture.create_from_image(normals)
+	if model_space:
+		material.uv1_triplanar = true
+		material.uv1_scale = Vector3.ONE * 18.0
+		material.uv1_triplanar_sharpness = 4.0
+	material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	material.metallic = .42
+	material.metallic_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
+	material.metallic_texture = _flake_metal
+	if material.normal_texture == null:
+		material.normal_enabled = true
+		material.normal_scale = .085
+		material.normal_texture = _flake_normals
 
 static func molded_trim(material: StandardMaterial3D, model_space: bool) -> void:
 	material.clearcoat_enabled = false

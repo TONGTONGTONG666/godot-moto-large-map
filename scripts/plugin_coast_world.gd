@@ -230,6 +230,13 @@ func _lighting() -> void:
 	settings.ssao_power = 1.38
 	settings.ssao_detail = .48
 	settings.ssao_light_affect = .08
+	settings.ssil_enabled = true
+	settings.ssil_radius = 2.8
+	settings.ssil_intensity = .72
+	settings.ssil_sharpness = .85
+	settings.ssil_normal_rejection = 1.0
+	if DisplayServer.get_name() != "headless":
+		RenderingServer.environment_set_ssil_quality(RenderingServer.ENV_SSIL_QUALITY_LOW, true, .5, 2, 50.0, 300.0)
 	settings.ssr_enabled = true
 	settings.ssr_max_steps = 52
 	settings.ssr_depth_tolerance = .28
