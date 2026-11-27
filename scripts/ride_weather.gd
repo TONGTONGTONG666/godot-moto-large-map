@@ -15,6 +15,14 @@ const SURFACE_TARGETS := [Vector2.ZERO, Vector2(1.0, 0.0), Vector2(0.0, 1.0), Ve
 const PARTICLES := [Vector2i(380, 220), Vector2i(800, 440), Vector2i(1320, 720)]
 const FALLOUT_SIZE := Vector3(23.0, 13.0, 27.0)
 const ATMOSPHERE_INTERVAL := 0.05
+const LIGHTNING_RAIN := 0.72
+const LIGHTNING_MAIN := 0.09
+const LIGHTNING_AFTER_START := 0.155
+const LIGHTNING_AFTER := 0.14
+const LIGHTNING_TINT := Color("#b3d5ff")
+const THUNDER_RATE := 22050.0
+const THUNDER_BUFFER := 0.18
+const THUNDER_DURATION := 2.7
 const SIERRA_MIST := [
 	[Vector2(5387, 640), Vector3(144, 23, 107), 21.0, -.55],
 	[Vector2(5488, 697), Vector3(190, 29, 132), 24.0, .36],
@@ -27,6 +35,10 @@ var surface_state: Vector2:
 	get: return _surface_state
 var rainfall: float:
 	get: return _storm.x
+var lightning_flash: float:
+	get: return _lightning_flash
+var lightning_count: int:
+	get: return _lightning_count
 var morning_mist := 0.0
 var aurora_override := -1.0
 var aurora_floor := 0.0
@@ -68,6 +80,21 @@ var _mist_finish: ShaderMaterial
 var _mist_density := 0.0
 var _ridge_clouds: Node3D
 var _cloud_finish: ShaderMaterial
+var _lightning_flash := 0.0
+var _lightning_count := 0
+var _lightning_wait := 0.0
+var _lightning_age := 0.0
+var _lightning_peak := 0.0
+var _sound_enabled := true
+var _thunder_wait := -1.0
+var _thunder_strength := 0.0
+var _thunder_player: AudioStreamPlayer
+var _thunder_playback: AudioStreamGeneratorPlayback
+var _thunder_frames := PackedVector2Array()
+var _thunder_frame := 0
+var _thunder_filter := Vector2.ZERO
+var _thunder_tail := 0.0
+var _thunder_rng: RandomNumberGenerator
 
 func _ready() -> void:
 	process_priority = 100
@@ -76,7 +103,7 @@ func _ready() -> void:
 func setup(world: Node3D, camera: Camera3D, environment: Environment = null,
 		sun: DirectionalLight3D = null) -> void:
 	if _lit_by_weather:
-		_apply_atmosphere(Vector2.ZERO)
+		_apply_atmosphere(Vector2.ZERO, false)
 	if _world_surfaces != null:
 		_world_surfaces.restore()
 	_clear_mist()
@@ -134,6 +161,8 @@ func set_weather(next_mode: Mode, seconds: float = 4.0) -> void:
 	var surface_lag := 2.0 if mode == Mode.SNOW else (2.3 if mode == Mode.SUNNY else 1.45)
 	_surface_seconds = _transition_seconds * surface_lag
 	_advance_weather(0.0)
+	if mode != Mode.RAIN:
+		_clear_lightning()
 	_atmosphere_clock = ATMOSPHERE_INTERVAL
 
 func set_quality(next_quality: Quality) -> void:
@@ -158,6 +187,8 @@ func _advance_weather(delta: float) -> void:
 	_surface_state = _surface_from.lerp(SURFACE_TARGETS[mode], surface_progress)
 
 func _process(delta: float) -> void:
+	if mode == Mode.RAIN and _storm.x >= LIGHTNING_RAIN:
+		_step_lightning(delta)
 	if _world_surfaces == null:
 		return
 	_atmosphere_clock += delta
@@ -180,6 +211,116 @@ func _process(delta: float) -> void:
 			_aurora_update = 0.0
 			_sky_material.set_shader_parameter(&"aurora_phase", _aurora_seconds)
 	_update_precipitation(delta)
+
+func trigger_lightning_now(intensity := 1.0) -> void:
+	if mode != Mode.RAIN or _storm.x < LIGHTNING_RAIN or intensity <= 0.0:
+		return
+	_lightning_count += 1
+	_lightning_age = 0.0
+	_lightning_peak = minf(intensity, 1.0)
+	_lightning_wait = randf_range(7.0, 16.0)
+	_set_lightning_flash(_lightning_peak)
+	if _sound_enabled and DisplayServer.get_name() != "headless":
+		_thunder_wait = randf_range(0.3, 1.8)
+		_thunder_strength = _lightning_peak * lerpf(1.0, 0.42, (_thunder_wait - 0.3) / 1.5)
+
+func set_sound_enabled(enabled: bool) -> void:
+	_sound_enabled = enabled
+	if not enabled:
+		_cancel_thunder()
+
+func _set_lightning_flash(value: float) -> void:
+	if value == _lightning_flash:
+		return
+	_lightning_flash = value
+	if _world_surfaces != null:
+		_apply_atmosphere(_storm, true, false)
+
+func _step_lightning(delta: float) -> void:
+	if _thunder_wait >= 0.0 or _thunder_playback != null:
+		_step_thunder(delta)
+	if _lightning_peak > 0.0:
+		_lightning_age += delta
+		var brightness := 0.0
+		if _lightning_age < LIGHTNING_MAIN:
+			brightness = 1.0 - smoothstep(0.0, LIGHTNING_MAIN, _lightning_age)
+		elif _lightning_age >= LIGHTNING_AFTER_START:
+			var after_age := _lightning_age - LIGHTNING_AFTER_START
+			brightness = 0.29 * smoothstep(0.0, 0.015, after_age) \
+				* (1.0 - smoothstep(0.015, LIGHTNING_AFTER, after_age))
+			if after_age >= LIGHTNING_AFTER:
+				_lightning_peak = 0.0
+		_set_lightning_flash(_lightning_peak * brightness)
+	if _lightning_wait <= 0.0:
+		_lightning_wait = randf_range(7.0, 16.0)
+	_lightning_wait -= delta
+	if _lightning_wait <= 0.0:
+		trigger_lightning_now(randf_range(0.58, 1.0))
+
+func _clear_lightning() -> void:
+	_lightning_wait = 0.0
+	_lightning_peak = 0.0
+	_set_lightning_flash(0.0)
+	_cancel_thunder()
+
+func _cancel_thunder() -> void:
+	_thunder_wait = -1.0
+	if _thunder_player != null and _thunder_player.playing:
+		_thunder_player.stop()
+	_thunder_playback = null
+
+func _step_thunder(delta: float) -> void:
+	if _thunder_wait >= 0.0:
+		_thunder_wait -= delta
+		if _thunder_wait <= 0.0:
+			_thunder_wait = -1.0
+			_start_thunder()
+	if _thunder_playback == null:
+		return
+	var remaining := int(THUNDER_DURATION * THUNDER_RATE) - _thunder_frame
+	if remaining <= 0:
+		_thunder_tail -= delta
+		if _thunder_tail <= 0.0:
+			_thunder_player.stop()
+			_thunder_playback = null
+		return
+	var frames := mini(remaining, _thunder_playback.get_frames_available())
+	if frames <= 0:
+		return
+	_thunder_frames.resize(frames)
+	for index in frames:
+		_thunder_frames[index] = _thunder_sample(float(_thunder_frame) / THUNDER_RATE)
+		_thunder_frame += 1
+	_thunder_playback.push_buffer(_thunder_frames)
+
+func _start_thunder() -> void:
+	if _thunder_player == null:
+		var generator := AudioStreamGenerator.new()
+		generator.mix_rate = THUNDER_RATE
+		generator.buffer_length = THUNDER_BUFFER
+		_thunder_player = AudioStreamPlayer.new()
+		_thunder_player.name = "StormThunder"
+		_thunder_player.stream = generator
+		_thunder_player.volume_db = -9.0
+		add_child(_thunder_player)
+		_thunder_rng = RandomNumberGenerator.new()
+	_thunder_frame = 0
+	_thunder_filter = Vector2.ZERO
+	_thunder_tail = THUNDER_BUFFER
+	_thunder_player.play()
+	_thunder_playback = _thunder_player.get_stream_playback() as AudioStreamGeneratorPlayback
+
+func _thunder_sample(seconds: float) -> Vector2:
+	_thunder_filter.x = lerpf(_thunder_filter.x, _thunder_rng.randf_range(-1.0, 1.0), 0.077)
+	_thunder_filter.y = lerpf(_thunder_filter.y, _thunder_filter.x, 0.034)
+	var attack := smoothstep(0.0, 0.045, seconds)
+	var echo := 0.50 + 0.50 * pow(sin(seconds * 8.7 + sin(seconds * 4.3)), 2.0)
+	var envelope := attack * exp(-seconds * 1.35) * echo \
+		* (1.0 - smoothstep(1.8, THUNDER_DURATION, seconds))
+	var rumble := (_thunder_filter.y * 2.8 + _thunder_filter.x * 0.32) \
+		* envelope * _thunder_strength
+	var stereo := _thunder_filter.x * envelope * _thunder_strength * 0.13
+	return Vector2(rumble - stereo, rumble + stereo).clamp(Vector2(-0.85, -0.85), Vector2(0.85, 0.85))
 
 func _add_valley_mist(world: Node3D) -> void:
 	if _environment == null or DisplayServer.get_name() == "headless" \
@@ -369,9 +510,10 @@ func refresh_daylight(day: float = 1.0) -> void:
 	if _sky_material != null and _sky_strength.y > 0.0 and is_instance_valid(_sun):
 		_sky_material.set_shader_parameter(&"sun_direction", _sun.global_basis.z)
 	_update_ocean()
-	for property: StringName in [&"light_energy", &"light_color", &"ambient_light_energy",
-			&"fog_light_color", &"fog_density", &"adjustment_saturation", &"adjustment_contrast"]:
-		_last_lighting.erase(property)
+	if _lightning_flash == 0.0:
+		for property: StringName in [&"light_energy", &"light_color", &"ambient_light_energy",
+				&"fog_light_color", &"fog_density", &"adjustment_saturation", &"adjustment_contrast"]:
+			_last_lighting.erase(property)
 	if _storm != Vector2.ZERO or _lit_by_weather:
 		_apply_atmosphere(_storm)
 
@@ -386,15 +528,16 @@ func _write_property(target: Object, property: StringName, value: Variant) -> vo
 		target.set(property, value)
 	_last_lighting[property] = target.get(property)
 
-func _apply_atmosphere(storm: Vector2) -> void:
-	_last_storm = storm
+func _apply_atmosphere(storm: Vector2, allow_lightning := true, record_storm := true) -> void:
+	if record_storm:
+		_last_storm = storm
 	var cover := clampf(storm.x + storm.y, 0.0, 1.0)
-	# Light rain arrives under a cloud bank before the road is fully wet.
+	var lightning_energy := _lightning_flash if allow_lightning else 0.0
+	# 小雨先压低云层亮度，随后路面逐渐变湿。
 	var rain_clouds := 1.0 - pow(1.0 - storm.x, 2.7)
 	var cold := Color("#829eae").lerp(Color("#b9c8d5"), storm.y)
 	if _environment != null:
-		# Updating the sky also refreshes its radiance map. Quantize the visual
-		# transition so steady weather only writes the uniform once.
+		# 量化云量变化，稳定天气下不重复刷新天空辐射贴图。
 		var sky_material := _environment.sky.sky_material as ShaderMaterial if _environment.sky != null else null
 		var next_cover := snappedf(lerpf(rain_clouds * .96, .76, storm.y), .010)
 		if sky_material != null and sky_material.shader == DaylightSky and next_cover != _sky_cover:
@@ -413,21 +556,26 @@ func _apply_atmosphere(storm: Vector2) -> void:
 		_write_property(_environment, &"fog_enabled", fog_enabled or cover > 0.0)
 		_write_property(_environment, &"fog_density", density + rain_clouds * .00056 + storm.y * .00169)
 		_write_property(_environment, &"fog_sky_affect", lerpf(sky_fog, 0.39, storm.x * .47 + storm.y * .82))
-		_write_property(_environment, &"fog_light_color", fog.lerp(storm_fog, cover * .62))
-		_write_property(_environment, &"background_energy_multiplier", sky_energy * (1.0 - 0.16 * storm.x - 0.09 * storm.y))
-		_write_property(_environment, &"ambient_light_energy", ambient * (1.0 + .12 * rain_clouds))
+		_write_property(_environment, &"fog_light_color",
+			fog.lerp(storm_fog, cover * .62).lerp(LIGHTNING_TINT, lightning_energy * .46))
+		_write_property(_environment, &"background_energy_multiplier",
+			sky_energy * (1.0 - 0.16 * storm.x - 0.09 * storm.y) + lightning_energy * 3.25)
+		_write_property(_environment, &"ambient_light_energy",
+			ambient * (1.0 + .12 * rain_clouds) + lightning_energy * .78)
 		_write_property(_environment, &"adjustment_saturation", saturation * (1.0 - .05 * rain_clouds))
 		_write_property(_environment, &"adjustment_contrast", contrast + .012 * rain_clouds)
 	if is_instance_valid(_sun):
 		var energy: float = _base_property(_sun, &"light_energy")
 		var tint: Color = _base_property(_sun, &"light_color")
-		_write_property(_sun, &"light_energy", energy * (1.0 - lerpf(.83 * rain_clouds, .56, storm.y)))
-		_write_property(_sun, &"light_color", tint.lerp(cold, rain_clouds * .78 + storm.y * .22))
+		_write_property(_sun, &"light_energy",
+			energy * (1.0 - lerpf(.83 * rain_clouds, .56, storm.y)) + lightning_energy * 2.15)
+		_write_property(_sun, &"light_color",
+			tint.lerp(cold, rain_clouds * .78 + storm.y * .22).lerp(LIGHTNING_TINT, lightning_energy))
 	_lit_by_weather = cover > 0.0
 
 func _exit_tree() -> void:
 	if _lit_by_weather:
-		_apply_atmosphere(Vector2.ZERO)
+		_apply_atmosphere(Vector2.ZERO, false)
 	_clear_mist()
 	if _world_surfaces != null:
 		_world_surfaces.restore()

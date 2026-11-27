@@ -1,5 +1,7 @@
 extends RefCounted
-## Assisted bicycle geometry: an intentionally approachable first riding model.
+## 辅助单轨运动模型，负责转向并向动力链传入尾流增益。
+const ControlModel = preload("res://scripts/control_model.gd")
+
 var response: float = 5.0
 var wheelbase: float = 1.46
 var grip: float = 8.5
@@ -9,12 +11,16 @@ var yaw_rate: float = 0.0
 var fork_angle: float = 0.0
 var agility := 1.0
 var lift_factor := 1.0
+var slipstream_boost: float = 0.0
 
 func configure(profile: Dictionary) -> void:
 	wheelbase = profile.wheelbase
 	response = profile.response
 	agility = clampf(sqrt(235.0 / float(profile.mass)) * 1.43 / wheelbase, .78, 1.16)
 	lift_factor = clampf(agility * 1.48 / wheelbase * lerpf(1.08, .88, profile.suspension), .66, 1.16)
+
+func step_drivetrain(model: ControlModel, delta: float, controls: Dictionary) -> void:
+	model.step_drivetrain(delta, controls, slipstream_boost)
 
 func step(delta: float, request: float, speed_kph: float, trail_bite: float = 0.0) -> void:
 	var road_speed := absf(speed_kph)
@@ -54,3 +60,4 @@ func reset() -> void:
 	lean = 0.0
 	yaw_rate = 0.0
 	fork_angle = 0.0
+	slipstream_boost = 0.0

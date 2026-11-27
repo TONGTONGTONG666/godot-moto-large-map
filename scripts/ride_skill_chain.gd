@@ -9,6 +9,7 @@ const CHAIN_SECONDS := 3.0
 const BREAK_SECONDS := 1.1
 const BANK_SECONDS := 2.2
 const STYLE_INTERVAL := .5
+const SLIPSTREAM_INTERVAL := 1.0
 const PASS_COOLDOWN := 3.5
 const PASS_RADIUS := 3.9
 const MAX_MULTIPLIER := 5.0
@@ -24,6 +25,7 @@ var interrupted := false
 
 var _clock := 0.0
 var _style_time := 0.0
+var _slipstream_time := 0.0
 var _feature_time := 0.0
 var _air_time := 0.0
 var _landing_wait := 0.0
@@ -31,9 +33,10 @@ var _had_support := false
 var _pass_ready_at: Dictionary[int, float] = {}
 var _car_positions: Dictionary[int, Vector2] = {}
 
+## slipstream 接收有效跟车时的尾流强度，脱离前车时传入 0。
 func step(delta: float, economy: Economy, enabled: bool, disrupted: bool, speed: float,
 		lean: float, stunt: Stunts, dynamics: Dynamics, stable_landing: bool,
-		previous: Vector3, position: Vector3, traffic: Traffic = null) -> void:
+		previous: Vector3, position: Vector3, traffic: Traffic = null, slipstream: float = 0.0) -> void:
 	_clock += delta
 	_receipt_tick(delta)
 	for id: int in _pass_ready_at.keys():
@@ -60,6 +63,14 @@ func step(delta: float, economy: Economy, enabled: bool, disrupted: bool, speed:
 	var cornering := clean and absf(lean) >= deg_to_rad(21.0)
 	var drifting := rear and stunt.sliding and absf(stunt.slip) >= deg_to_rad(9.0)
 	var lifting := rear and stunt.lifting and stunt.pitch >= deg_to_rad(6.0)
+	var drafting := clean and speed >= 55.0 and slipstream >= .4
+	if drafting:
+		_slipstream_time += delta
+		while _slipstream_time + .000001 >= SLIPSTREAM_INTERVAL:
+			_slipstream_time = maxf(0.0, _slipstream_time - SLIPSTREAM_INTERVAL)
+			_award("真空尾流", 45, .1, true)
+	else:
+		_slipstream_time = 0.0
 	if speeding or cornering or drifting or lifting:
 		_style_time += delta
 		while _style_time + .000001 >= STYLE_INTERVAL:
@@ -78,7 +89,7 @@ func step(delta: float, economy: Economy, enabled: bool, disrupted: bool, speed:
 	else:
 		_style_time = 0.0
 		# 即时动作触发的这一帧保留完整的续命时间。
-		if total_points == points_at_start:
+		if total_points == points_at_start and not drafting:
 			chain_timer = maxf(0.0, chain_timer - delta)
 		if total_points > 0 and chain_timer <= .000001:
 			_settle(economy)
@@ -170,6 +181,7 @@ func _clear_chain() -> void:
 	chain_timer = 0.0
 	action_text = ""
 	_style_time = 0.0
+	_slipstream_time = 0.0
 	_feature_time = 0.0
 	_air_time = 0.0
 	_landing_wait = 0.0

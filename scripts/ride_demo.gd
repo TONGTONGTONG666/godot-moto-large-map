@@ -32,6 +32,13 @@ const Weather = preload("res://scripts/ride_weather.gd")
 const WeatherClock = preload("res://scripts/ride_weather_clock.gd")
 const CinemaGrade = preload("res://scripts/ride_cinema_grade.gd")
 const Preferences = preload("res://scripts/ride_preferences.gd")
+const ExhaustFx = preload("res://scripts/ride_exhaust_fx.gd")
+const Rewind = preload("res://scripts/ride_rewind.gd")
+const Slipstream = preload("res://scripts/ride_slipstream.gd")
+const VisorFx = preload("res://scripts/ride_visor_fx.gd")
+const TunnelFx = preload("res://scripts/ride_tunnel_fx.gd")
+const PhotoMode = preload("res://scripts/ride_photo_mode.gd")
+const Radio = preload("res://scripts/ride_radio.gd")
 const CAPE_SAMPLE_STATION := 52.0
 const CAPE_WET_STATION := 115.0
 const CAPE_NIGHT_STATION := 63.0
@@ -124,6 +131,17 @@ var weather := Weather.new()
 var weather_clock := WeatherClock.new()
 var cinema_grade := CinemaGrade.new()
 var preferences_path := Preferences.PATH
+var exhaust_fx: ExhaustFx
+var rewind := Rewind.new()
+var slipstream := Slipstream.new()
+var visor_fx: VisorFx
+var tunnel_fx: TunnelFx
+var photo_mode: PhotoMode
+var radio: Radio
+var _slipstream_strength := 0.0
+var _slipstream_active := false
+var _tunnel_cover := false
+var _rewind_active := false
 var traffic_limit := 0
 var traffic_light := ""
 var _traffic_scan := 0.0
@@ -210,6 +228,7 @@ func _ready() -> void:
 	bike.add_child(visual)
 	model.tire_radius = visual.rear_tire.y
 	_build_rider()
+	_attach_exhaust_fx()
 	camera = Camera3D.new()
 	camera.near = 0.045
 	camera.far = 2600.0
@@ -300,6 +319,19 @@ func _ready() -> void:
 		engine_audio.configure(profile)
 		surface_audio = SurfaceAudio.new()
 		add_child(surface_audio)
+	weather.set_sound_enabled(sound_enabled and not testing)
+	visor_fx = VisorFx.new()
+	add_child(visor_fx)
+	tunnel_fx = TunnelFx.new()
+	add_child(tunnel_fx)
+	if not testing:
+		tunnel_fx.bind_reverb(&"Master")
+	photo_mode = PhotoMode.new()
+	add_child(photo_mode)
+	photo_mode.setup(camera, cinema_grade, get_viewport())
+	radio = Radio.new()
+	add_child(radio)
+	radio.set_muted(not sound_enabled or testing)
 	_sync_audio_state(_can_ride())
 	_refresh_controller()
 	reset_bike()
@@ -343,6 +375,13 @@ func _refresh_controller() -> void:
 func _input(event: InputEvent) -> void:
 	if not testing and not get_window().has_focus():
 		return
+	if photo_mode != null and photo_mode.is_active():
+		var was_active := true
+		if photo_mode.handle_input(event):
+			get_viewport().set_input_as_handled()
+		if was_active and not photo_mode.is_active():
+			_on_photo_mode_changed(false)
+		return
 	if _overlay_active:
 		if event is InputEventKey and event.pressed and not event.echo \
 				and (event.physical_keycode == KEY_F10 or event.keycode == KEY_F10):
@@ -369,6 +408,14 @@ func _input(event: InputEvent) -> void:
 				return
 			if key == KEY_F12:
 				cycle_fpv_mode()
+				get_viewport().set_input_as_handled()
+				return
+			if key == KEY_P:
+				toggle_photo_mode()
+				get_viewport().set_input_as_handled()
+				return
+			if key == KEY_N:
+				cycle_radio()
 				get_viewport().set_input_as_handled()
 				return
 			var action: String = {KEY_E: "up", KEY_Q: "down", KEY_V: "camera", KEY_R: "reset", KEY_ESCAPE: "pause", KEY_M: "atlas", KEY_F10: "sound", KEY_TAB: "garage", KEY_F9: "ghost", KEY_F8: "retry", KEY_F11: "workshop_route", KEY_F3: "mirrors", KEY_F6: "city", KEY_F5: "event", KEY_F4: "next_event", KEY_F2: "weather"}.get(key, "")
@@ -499,6 +546,10 @@ func _physics_process(delta: float) -> void:
 		_stop_rumble()
 		_update_hud()
 		return
+	if _step_rewind_control(delta):
+		queued.clear()
+		_update_hud()
+		return
 	controls = test_controls.duplicate() if testing and not test_controls.is_empty() else _read_controls()
 	_brake_lamp_pressed = maxf(controls.front, controls.rear) > (.022 if _brake_lamp_pressed else .041)
 	var buttons: Dictionary = {"up": _key(KEY_E), "down": _key(KEY_Q)}
@@ -570,7 +621,16 @@ func _physics_process(delta: float) -> void:
 	model.grade_accel = 0.0 if _reversing or balancing_at_rest else dynamics.grade_accel
 	model.rear_drive_limit = dynamics.rear_drive_limit
 	model.rear_engine_brake_limit = dynamics.rear_engine_brake_limit
-	model.step_drivetrain(delta, effective)
+	var slip_info := slipstream.evaluate(delta, bike.position, -bike.basis.z,
+		0.0 if _reversing else model.speed_kph, _traffic_slipstream_nodes())
+	_slipstream_strength = float(slip_info.get("strength", 0.0))
+	if not _slipstream_active and _slipstream_strength >= 0.45:
+		_slipstream_active = true
+		_show_flow("真空尾流 · 吸力加速")
+	elif _slipstream_active and _slipstream_strength < 0.12:
+		_slipstream_active = false
+	motion.slipstream_boost = float(slip_info.get("boost_ratio", 0.0))
+	motion.step_drivetrain(model, delta, effective)
 	if _reversing:
 		model.speed_kph = 0.0
 	if model.gear != before:
@@ -692,6 +752,33 @@ func _physics_process(delta: float) -> void:
 			visual.global_transform, fork, offroad, _reversing)
 	_update_camera(delta)
 	_update_ghost()
+	if tunnel_fx != null:
+		var tunnel_state := tunnel_fx.step(delta, get_world_3d(), bike.position, bike.velocity)
+		_tunnel_cover = bool(tunnel_state.get("under_cover", false))
+	if exhaust_fx != null:
+		var slip_ratio := maxf(stunt.rear_scrub, clampf(model.rear_slip * 0.14, 0.0, 1.0))
+		exhaust_fx.step(delta, {
+			"speed_kph": ride_speed,
+			"rpm": model.rpm,
+			"max_rpm": float(profile.redline),
+			"throttle": controls.throttle,
+			"gear": model.gear,
+			"slip_ratio": slip_ratio,
+			"wetness": maxf(surface_state.x, weather.rainfall * 0.65),
+			"on_ground": dynamics.rear_contact.grounded and not out_of_bounds,
+			"in_reverse": _reversing,
+		})
+	if not out_of_bounds and not _reversing and not ride_event.active and passenger_jobs.trip.is_empty():
+		rewind.record(delta, {
+			"pos": bike.position,
+			"yaw": bike.rotation.y,
+			"speed_mps": model.speed_kph / 3.6,
+			"gear": model.gear,
+			"rpm": model.rpm,
+			"lean": motion.lean,
+			"pitch": stunt.pitch,
+			"distance": total_distance,
+		})
 	if engine_audio != null:
 		engine_audio.update_engine(model.rpm, 0.0 if model.torque_cut else model.ecu_throttle, delta, controls.throttle)
 	if surface_audio != null:
@@ -746,12 +833,20 @@ func _physics_process(delta: float) -> void:
 	_update_hud()
 
 func _process(delta: float) -> void:
+	var photo_on := photo_mode != null and photo_mode.is_active()
+	if photo_on:
+		photo_mode.step(delta)
 	if _can_ride():
 		weather_clock.step(delta)
 	cinema_grade.step_sky(delta)
 	if DisplayServer.get_name() != "headless" and not _overlay_active and cinema_grade.index != CinemaGrade.CLEAN:
 		cinema_grade.step(camera, weather_clock.night_level, weather_clock.cloud_cover(), weather_clock.sun_direction(),
 			third_person, weather.rainfall, model.speed_kph, motion.lean, delta)
+	if visor_fx != null:
+		visor_fx.step(delta, not third_person and not _overlay_active and not photo_on,
+			weather.rainfall, absf(_signed_speed_kph()), _tunnel_cover)
+	if radio != null:
+		radio.step(delta, absf(_signed_speed_kph()))
 	var brake_target := float(_brake_lamp_pressed)
 	_brake_lamp = move_toward(_brake_lamp, brake_target, delta * (27.0 if _brake_lamp_pressed else 11.0))
 	_update_bike_lamps(delta)
@@ -999,6 +1094,11 @@ func reset_bike() -> void:
 		"海岸出发 · A / F5 开始挑战 · Y 切换视角")
 
 func _place_bike(at: Vector3, yaw: float) -> void:
+	rewind.clear()
+	_rewind_active = false
+	_slipstream_strength = 0.0
+	_slipstream_active = false
+	motion.slipstream_boost = 0.0
 	_flow_lean_time = 0.0
 	_flow_corner_awarded = false
 	skill_chain.break_chain()
@@ -1249,7 +1349,100 @@ func cycle_fpv_mode() -> void:
 	_notify("第一人称视角 · %s (F12)" % FPV_MODES[fpv_mode])
 
 func _can_ride() -> bool:
-	return not paused and not _overlay_active and (testing or get_window().has_focus())
+	return not paused and not _overlay_active and (photo_mode == null or not photo_mode.is_active()) \
+		and (testing or get_window().has_focus())
+
+func toggle_photo_mode() -> bool:
+	if photo_mode == null or _overlay_active:
+		return false
+	var active := photo_mode.toggle(bike.global_position + Vector3(0.0, 0.9, 0.0), camera.global_transform)
+	_on_photo_mode_changed(active)
+	return active
+
+func _on_photo_mode_changed(active: bool) -> void:
+	if hud != null:
+		hud.visible = not active and not _overlay_active
+	if active:
+		queued.clear()
+		keys.clear()
+		_stop_rumble()
+	else:
+		_neutral_after_menu = true
+		_resume_riding_frame = Engine.get_physics_frames() + 2
+	_sync_audio_state(_can_ride())
+
+func cycle_radio() -> Dictionary:
+	if radio == null:
+		return {}
+	var info := radio.cycle_channel()
+	_notify("电台 · %s (N 切台)" % str(info.get("title", "关闭")))
+	return info
+
+func _attach_exhaust_fx() -> void:
+	exhaust_fx = ExhaustFx.new()
+	visual.add_child(exhaust_fx)
+	exhaust_fx.setup(visual)
+	exhaust_fx.set_sound_enabled(sound_enabled and not testing)
+
+func _traffic_slipstream_nodes() -> Array:
+	var result: Array = []
+	if world == null:
+		return result
+	var town_traffic: Variant = world.get("town_traffic")
+	if town_traffic != null and "_cars" in town_traffic:
+		for car: Variant in town_traffic._cars:
+			if car != null and car.rig != null and is_instance_valid(car.rig.root):
+				result.append(car.rig.root)
+	var coast_traffic: Variant = world.get("traffic")
+	if coast_traffic != null and "cars" in coast_traffic:
+		for car_entry: Variant in coast_traffic.cars:
+			if car_entry is Dictionary:
+				var body: Variant = car_entry.get("body", car_entry.get("node"))
+				if body is Node3D and is_instance_valid(body):
+					result.append(body)
+	return result
+
+func _step_rewind_control(delta: float) -> bool:
+	var held := not testing and _key(KEY_BACKSPACE) and not ride_event.active and passenger_jobs.trip.is_empty()
+	if held and not _rewind_active:
+		if rewind.can_rewind() and rewind.begin_rewind():
+			_rewind_active = true
+			_cancel_reverse()
+			_stop_rumble()
+			_notify("时间倒带中 · 松开 Backspace 继续骑行")
+		else:
+			return false
+	if not _rewind_active:
+		return false
+	var snap: Dictionary = {}
+	if held:
+		snap = rewind.step_rewind(delta)
+		if bool(snap.get("reached_start", false)):
+			snap = rewind.finish_rewind()
+			_rewind_active = false
+	else:
+		snap = rewind.finish_rewind()
+		_rewind_active = false
+	if not snap.is_empty():
+		bike.position = snap.get("pos", bike.position)
+		_sync_island_ground(bike.position.x)
+		world.regional.update_streaming(bike.position)
+		bike.rotation = Vector3(0.0, float(snap.get("yaw", bike.rotation.y)), 0.0)
+		bike.velocity = Vector3.ZERO
+		model.speed_kph = maxf(0.0, float(snap.get("speed_mps", 0.0)) * 3.6)
+		model.gear = maxi(0, int(snap.get("gear", model.gear)))
+		model.rpm = float(snap.get("rpm", model.rpm))
+		motion.lean = float(snap.get("lean", 0.0))
+		stunt.pitch = float(snap.get("pitch", 0.0))
+		total_distance = float(snap.get("distance", total_distance))
+		visual.rotation = Vector3(stunt.pitch, 0.0, -motion.lean)
+		visual.update_dashboard(model.speed_kph / 3.6, model.rpm, model.gear)
+		bike.reset_physics_interpolation()
+		_update_camera(delta, true)
+	if not _rewind_active:
+		_resume_riding_frame = Engine.get_physics_frames() + 1
+		_notify("倒带完成 · 已接管骑行")
+	return true
 
 func open_atlas() -> bool:
 	if _overlay_active:
@@ -1627,6 +1820,12 @@ func _sync_audio_state(can_ride: bool) -> void:
 		engine_audio.set_suspended(suspend)
 	if surface_audio != null:
 		surface_audio.set_paused(suspend)
+	if exhaust_fx != null:
+		exhaust_fx.set_sound_enabled(not suspend and not testing)
+	if weather != null:
+		weather.set_sound_enabled(not suspend and not testing)
+	if radio != null:
+		radio.set_muted(not sound_enabled or testing or _overlay_active)
 	if suspend:
 		ride_event.stop_audio()
 
@@ -1639,7 +1838,8 @@ func _update_skill_chain(delta: float, old_position: Vector3, speed: float, land
 	var stable_landing := landing_speed <= 7.0 and absf(motion.lean) < deg_to_rad(35.0) \
 		and absf(stunt.slip) < deg_to_rad(9.0)
 	skill_chain.step(delta, economy, not ride_event.active and not _reversing, disrupted, speed,
-		motion.lean, stunt, dynamics, stable_landing, old_position, bike.position, world.town_traffic)
+		motion.lean, stunt, dynamics, stable_landing, old_position, bike.position, world.town_traffic,
+		_slipstream_strength)
 
 func _update_rumble(delta: float, loose_fraction: float) -> void:
 	if testing or device_id < 0:
@@ -1710,6 +1910,7 @@ func select_bike(index: int) -> bool:
 	bike.add_child(visual)
 	model.tire_radius = visual.rear_tire.y
 	_build_rider()
+	_attach_exhaust_fx()
 	_update_bike_lamps()
 	passenger = null
 	_sync_passenger()

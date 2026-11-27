@@ -220,7 +220,7 @@ func request_shift(destination: int, clutch: float) -> bool:
 	last_shift = "已进入 %s · 一次按下只换一挡" % ("N 空挡" if gear == 0 else "%d 挡" % gear)
 	return true
 
-func step_drivetrain(delta: float, controls: Dictionary) -> void:
+func step_drivetrain(delta: float, controls: Dictionary, slipstream_boost: float = 0.0) -> void:
 	# Small coupled engine/clutch/wheel model. These illustrative parameters
 	# are not specifications for a production motorcycle. Idle protection is on.
 	# Integrating inertias avoids treating throttle as a direct RPM slider.
@@ -230,8 +230,9 @@ func step_drivetrain(delta: float, controls: Dictionary) -> void:
 	shift_pulse = maxf(0.0, shift_pulse - delta)
 	var steps: int = maxi(1, int(ceil(delta / 0.005)))
 	var dt: float = delta / float(steps)
+	var wake := clampf(slipstream_boost, 0.0, .14) if is_finite(slipstream_boost) else 0.0
 	for step: int in range(steps):
-		_integrate_drivetrain(dt, controls)
+		_integrate_drivetrain(dt, controls, wake)
 	rpm_rate = (rpm - previous_rpm) / delta
 	if assist_enabled and pending_gear >= 0:
 		power_state = "%s · %s" % ["N" if gear == 0 else "%d 挡" % gear, ecu_state]
@@ -253,7 +254,7 @@ func step_drivetrain(delta: float, controls: Dictionary) -> void:
 	else:
 		power_state = "%d 挡 · %s %+.1f Nm" % [gear, "发动机制动" if transmitted_torque < 0.0 else "动力连接", transmitted_torque]
 
-func _integrate_drivetrain(dt: float, controls: Dictionary) -> void:
+func _integrate_drivetrain(dt: float, controls: Dictionary, wake: float = 0.0) -> void:
 	var clutch_target: float = float(controls["clutch"])
 	var engine_throttle: float = float(controls["throttle"])
 	if assist_enabled:
@@ -278,6 +279,10 @@ func _integrate_drivetrain(dt: float, controls: Dictionary) -> void:
 	var wheel_omega: float = velocity / radius
 	var drag_force: float = (32.0 + surface_drag + _aero_drag * velocity * velocity) \
 		* smoothstep(0.0, .9, velocity)
+	var effective_speed_limit := speed_limit
+	if wake > 0.0:
+		effective_speed_limit *= 1.0 + wake
+		drag_force -= _aero_drag * velocity * velocity * (.45 * wake) * smoothstep(0.0, .9, velocity)
 	# High-RPM idle feed-forward used to nearly cancel drag on a closed throttle.
 	# Keep idle fuel near idle only, and retain speed-dependent closed-throttle
 	# pumping losses. Engine torque still accelerates/decelerates real inertia.
@@ -301,6 +306,8 @@ func _integrate_drivetrain(dt: float, controls: Dictionary) -> void:
 	else:
 		torque_curve = _calibrated_net_torque(rpm) + friction
 	var combustion: float = engine_throttle * torque_curve if rpm < redline and not overrun_fuel_cut else 0.0
+	if wake > 0.0:
+		combustion *= 1.0 + wake
 	var idle_weight: float = 1.0 - smoothstep(IDLE_RPM + 50.0, 2000.0, rpm)
 	var idle_correction: float = (IDLE_RPM * TAU / 60.0 - omega) * engine_inertia * 6.0
 	idle_support_torque = clampf(engine_loss_torque * idle_weight + idle_correction, 0.0, 28.0) if not overrun_fuel_cut else 0.0
@@ -332,7 +339,7 @@ func _integrate_drivetrain(dt: float, controls: Dictionary) -> void:
 	wheel_omega = maxf(0.0, wheel_omega + longitudinal_force * radius / wheel_inertia * dt)
 	# Explicit prototype idle protection, not an automatic neutral change.
 	rpm = clampf(omega * 60.0 / TAU, 900.0, redline + 1000.0)
-	speed_kph = clampf(wheel_omega * radius * 3.6, 0.0, speed_limit)
+	speed_kph = clampf(wheel_omega * radius * 3.6, 0.0, effective_speed_limit)
 
 func _calibrated_net_torque(engine_rpm: float) -> float:
 	var lower := _net_torque_curve[0]
