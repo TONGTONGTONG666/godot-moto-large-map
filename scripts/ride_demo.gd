@@ -101,6 +101,7 @@ var economy := Economy.new()
 var passenger_jobs := PassengerJobs.new()
 var rerun_offer: Dictionary = {}
 var _garage_entry: Dictionary = {}
+var workshop_change: Dictionary = {}
 var _receipt_seconds := 0.0
 var _workshop_hint := ""
 var weather := Weather.new()
@@ -122,7 +123,7 @@ var _audition_rpm := EngineSound.IDLE_RPM
 
 func _ready() -> void:
 	var args: PackedStringArray = OS.get_cmdline_user_args()
-	testing = args.has("--testing")
+	testing = testing or args.has("--testing")
 	economy.load_career("" if testing else Economy.SAVE_PATH)
 	if not testing:
 		_load_garage_selection()
@@ -245,6 +246,7 @@ func _ready() -> void:
 	hud.set_map(world.routes, world.mainland.outline, world.mainland.east.outline,
 		world.mainland.inland.river, world.mainland.north.PONDS)
 	hud.add_event_actions(cycle_event, activate_or_interact, retry_trial, toggle_ghost)
+	hud.add_career_actions(cycle_passenger_offer, start_workshop_navigation)
 	hud.add_tour_actions(next_tour_stop, claim_roadbook_reward)
 	hud.add_supply_actions(ride_event.cycle_supply_route)
 	hud.add_action("View / M 地图", open_atlas)
@@ -271,6 +273,7 @@ func _ready() -> void:
 	garage.requested_purchase.connect(_buy_bike)
 	garage.requested_paint.connect(_paint_bike)
 	garage.requested_upgrade.connect(_upgrade_bike)
+	garage.requested_test_route.connect(start_workshop_navigation)
 	garage.requested_redeem.connect(_redeem_code)
 	garage.preview_profile_changed.connect(_select_audition)
 	garage.preview_throttle_changed.connect(_set_audition_throttle)
@@ -346,7 +349,7 @@ func _input(event: InputEvent) -> void:
 				cycle_cinema_style(-1 if event.shift_pressed else 1)
 				get_viewport().set_input_as_handled()
 				return
-			var action: String = {KEY_E: "up", KEY_Q: "down", KEY_V: "camera", KEY_R: "reset", KEY_ESCAPE: "pause", KEY_M: "atlas", KEY_F10: "sound", KEY_TAB: "garage", KEY_F9: "ghost", KEY_F8: "retry", KEY_F3: "mirrors", KEY_F6: "city", KEY_F5: "event", KEY_F4: "next_event", KEY_F2: "weather"}.get(key, "")
+			var action: String = {KEY_E: "up", KEY_Q: "down", KEY_V: "camera", KEY_R: "reset", KEY_ESCAPE: "pause", KEY_M: "atlas", KEY_F10: "sound", KEY_TAB: "garage", KEY_F9: "ghost", KEY_F8: "retry", KEY_F11: "workshop_route", KEY_F3: "mirrors", KEY_F6: "city", KEY_F5: "event", KEY_F4: "next_event", KEY_F2: "weather"}.get(key, "")
 			if key == KEY_F4 and event.shift_pressed:
 				action = "prev_event"
 			if not action.is_empty():
@@ -449,7 +452,9 @@ func _physics_process(delta: float) -> void:
 			claim_roadbook_reward()
 		else:
 			retry_trial()
-	if queued.has("ghost"):
+	if queued.has("workshop_route"):
+		start_workshop_navigation()
+	if queued.has("ghost") and not cycle_passenger_offer():
 		if ride_event.is_tour():
 			next_tour_stop()
 		elif ride_event.selection == Events.SUPPLY:
@@ -680,16 +685,22 @@ func _physics_process(delta: float) -> void:
 			_notify("已盖章 · %s    %d / %d" % [stop.title, coast_tour.stamps.size(), coast_tour.stops.size()])
 	if free_ride and not out_of_bounds:
 		town.step(delta, bike.position)
+		if not passenger_jobs.trip.is_empty():
+			_sync_passenger_conditions(offroad)
+			passenger_jobs.sample_comfort(delta, dynamics.forward_acceleration, stunt.slip)
 		var ran_light: bool = traffic_limit > 0 and world.town_traffic.crossed_red_signal(old_position, bike.position)
 		passenger_jobs.update(delta, bike.position, true, ride_speed, traffic_limit,
 			collision_response.last_impact, ran_light)
 		if ran_light:
 			_notify("闯红灯 · 下个路口请提前减速")
 		var navigation_event: int = navigation.destination.get("event_index", -1)
+		var workshop_destination: bool = navigation.destination.get("workshop_trial", false)
 		var navigation_notice := navigation.step(delta, bike.position, -bike.basis.z, ride_speed, travel.length())
 		if not navigation_notice.is_empty():
 			if navigation_event >= 0 and not navigation.active():
 				ride_event.cycle(navigation_event-ride_event.selection)
+				if workshop_destination and rerun_offer.get("navigating", false) and rerun_offer.index == navigation_event:
+					rerun_offer.arrived = true
 				if coast_tour.active:
 					coast_tour.toggle(bike.position)
 				navigation_notice += " · A 开始"
@@ -769,8 +780,12 @@ func _update_hud() -> void:
 	hud.reward_ready = coast_tour.reward_earned() and not economy.has_reward(Economy.TOUR_REWARD_ID)
 	hud.reward_claimed = economy.has_reward(Economy.TOUR_REWARD_ID)
 	passenger_jobs.weather_text = _weather_road_text()
-	hud.passenger_job = passenger_jobs.prompt(bike.position, hud.speed) if not ride_event.active else {}
+	if passenger_jobs.trip.is_empty() and passenger_jobs.has_station_prompt(bike.position):
+		_sync_passenger_conditions()
+	hud.passenger_job = passenger_jobs.prompt(bike.position, hud.speed, bike.is_on_floor()) if not ride_event.active else {}
 	hud.career_card = _career_card()
+	hud.workshop_route_available = not rerun_offer.is_empty() and not rerun_offer.get("navigating", false) \
+		and not ride_event.active and passenger_jobs.trip.is_empty()
 	hud.bonus_lost = not passenger_jobs.trip.is_empty() and not passenger_jobs.violation.is_empty()
 	hud.traffic_limit = traffic_limit
 	hud.traffic_light = traffic_light
@@ -785,16 +800,23 @@ func _career_card() -> PackedStringArray:
 		return []
 	if not passenger_jobs.trip.is_empty():
 		var reason := passenger_jobs.violation
-		return ["首单 · 沿导航送达" if passenger_jobs.guide_stage == 3 else "载客途中",
+		var contract: String = PassengerJobs.CONTRACT_LABELS[passenger_jobs.trip.contract]
+		var streak := " · 安全 %d 连胜" % economy.safe_streak if economy.safe_streak > 0 and reason.is_empty() else ""
+		return [contract + streak,
 			"安全驾驶 +15%" if reason.is_empty() else "已失去 15% 安全奖金 · " + reason,
-			"遵守信号与限速，平稳送达后结算"]
+			passenger_jobs.contract_status()]
 	if not rerun_offer.is_empty():
+		if rerun_offer.get("navigating", false):
+			return ["车库试跑", rerun_offer.title,
+				"已到试车入口 · A / F5 开始" if rerun_offer.get("arrived", false) else "沿导航前往试车入口"]
 		return ["车库试跑 · %s" % ("熟悉路段" if rerun_offer.best > 0 else "附近计时段"),
 			rerun_offer.title + "   ↓ / F8 开始", rerun_offer.change]
 	if _receipt_seconds > 0 and not passenger_jobs.receipt.is_empty():
 		var receipt := passenger_jobs.receipt
-		return ["已送达 · %.2f km" % (receipt.metres / 1000.0),
-			"基础 $%d + 安全 $%d = $%d" % [receipt.base,receipt.bonus,receipt.total], _workshop_hint]
+		var streak := " · 安全 %d 连胜" % receipt.streak if receipt.streak > 0 else ""
+		return ["已送达 %.2f km · 到账 $%s%s" % [receipt.metres / 1000.0, Economy.money(receipt.total), streak],
+			"基础 $%d · 安全 $%d · 契约 $%d · 适配 $%d · 连胜 $%d" %
+			[receipt.base, receipt.bonus, receipt.contract_bonus, receipt.adaptation, receipt.streak_bonus], _workshop_hint]
 	match passenger_jobs.guide_stage:
 		1: return ["港区首单 · 起步", "RT / W 给油，RB / E 升挡", "已在青色车位时，也可直接按 A / F5 接客"]
 		2: return ["港区首单 · 接客", "在青色载客站停稳，按 A / F5", "View / M 地图可查看各站目的地与路况"]
@@ -807,6 +829,13 @@ func _weather_road_text() -> String:
 func _station_preview(id: String) -> String:
 	passenger_jobs.weather_text = _weather_road_text()
 	return passenger_jobs.station_preview(id)
+
+func _sync_passenger_conditions(loose: bool = false) -> void:
+	passenger_jobs.update_conditions(weather.surface_state, weather_clock.street_lamps, profile, loose)
+
+func cycle_passenger_offer() -> bool:
+	return _can_ride() and not ride_event.active and passenger_jobs.cycle_offer(
+		bike.position, absf(_signed_speed_kph()), bike.is_on_floor())
 
 func _update_camera(delta: float, snap: bool = false) -> void:
 	var yaw: float = bike.rotation.y
@@ -929,6 +958,7 @@ func activate_or_interact() -> void:
 	if not ride_event.active and (not passenger_jobs.trip.is_empty() \
 			or not passenger_jobs.nearest_terminal(bike.position).is_empty()):
 		var completed := economy.trips_completed
+		_sync_passenger_conditions()
 		var message := passenger_jobs.interact(bike.position, absf(_signed_speed_kph()), bike.is_on_floor())
 		if not message.is_empty():
 			_sync_passenger()
@@ -970,6 +1000,9 @@ func cycle_event(direction: int) -> void:
 func activate_event() -> void:
 	if paused:
 		return
+	if not ride_event.active and rerun_offer.get("arrived", false) and rerun_offer.index == ride_event.selection:
+		retry_trial()
+		return
 	if ride_event.is_tour():
 		coast_tour.toggle(bike.position)
 		notice_seconds = 0.0
@@ -997,9 +1030,14 @@ func claim_roadbook_reward() -> void:
 
 func retry_trial() -> void:
 	if not paused and not rerun_offer.is_empty() and not ride_event.active and passenger_jobs.trip.is_empty():
+		if not _equip_workshop_change():
+			return
 		var offer := rerun_offer
+		if navigation.destination.get("workshop_trial", false):
+			navigation.clear()
 		ride_event.cycle(int(offer.index) - ride_event.selection)
 		_start_event()
+		workshop_change = {}
 		var previous := ride_event._load_replay(offer.bike)
 		if previous != null:
 			offer.splits = previous.checkpoints
@@ -1115,6 +1153,7 @@ func open_garage() -> bool:
 	_set_overlay(true)
 	_garage_entry = profile.duplicate(true)
 	garage.open_garage(bike_index)
+	garage.set_test_route(workshop_change.get("name", ""))
 	return true
 
 func close_overlay() -> void:
@@ -1135,11 +1174,61 @@ func _offer_workshop_trial() -> void:
 	var before := _setup_values(_garage_entry)
 	var after := _setup_values(profile)
 	if previous_id == _record_bike_id() and before.is_equal_approx(after):
+		if not workshop_change.is_empty() and rerun_offer.is_empty():
+			_prepare_workshop_route(previous_id)
 		return
-	rerun_offer = ride_event.recommend_trial(bike.position, previous_id)
+	_prepare_workshop_route(previous_id)
+	if not rerun_offer.is_empty() and workshop_change.get("index", bike_index) != bike_index:
+		after = _setup_values(economy.effective_profile(Profiles.ALL[workshop_change.index]))
 	if not rerun_offer.is_empty():
 		rerun_offer.change = "驱动推重比 %+.1f%% · 制动力 %+.0f%% · 抓地 %+.0f%%" % [
 			100*(after.x/before.x-1),100*(after.y/before.y-1),100*(after.z/before.z-1)]
+
+func _prepare_workshop_route(previous_id: String) -> void:
+	rerun_offer = ride_event.recommend_trial(bike.position, previous_id)
+	if not rerun_offer.is_empty():
+		rerun_offer.change = str(workshop_change.get("name", "当前车辆")) + " · 出库试车"
+
+func start_workshop_navigation() -> bool:
+	if ride_event.active or not passenger_jobs.trip.is_empty() or (not garage.visible and not _can_ride()):
+		return false
+	if workshop_change.get("index", bike_index) != bike_index and absf(_signed_speed_kph()) > 2.0:
+		_notify("停稳后可换上试车车辆")
+		return false
+	var previous_id := Economy.bike_id(_garage_entry) if not _garage_entry.is_empty() else _record_bike_id()
+	if rerun_offer.is_empty() and not workshop_change.is_empty():
+		_prepare_workshop_route(previous_id)
+	if rerun_offer.is_empty():
+		return false
+	var index: int = rerun_offer.index
+	var point: Vector3 = ride_event.courses[index].points[0]
+	var destination := {"id":"workshop_trial_%d" % index, "title":rerun_offer.title, "at":point,
+		"event_index":index, "workshop_trial":true}
+	if not navigation.start(bike.position, destination):
+		if garage.visible:
+			garage.refresh_economy("试车入口暂无连通路线，请从附近公路出发")
+		else:
+			_notify("试车入口暂无连通路线，请从附近公路出发")
+		return false
+	if not _equip_workshop_change():
+		navigation.clear()
+		return false
+	var offer := rerun_offer
+	close_overlay()
+	rerun_offer = offer
+	rerun_offer.navigating = true
+	rerun_offer.arrived = false
+	_notify("试车导航 · " + destination.title)
+	return true
+
+func _equip_workshop_change() -> bool:
+	var index: int = workshop_change.get("index", bike_index)
+	if index == bike_index:
+		return true
+	if absf(_signed_speed_kph()) > 2.0:
+		_notify("停稳后可换上试车车辆")
+		return false
+	return economy.equip(Profiles.ALL[index]) and select_bike(index)
 
 func _setup_values(spec: Dictionary) -> Vector3:
 	var chassis: Dictionary = spec.get("chassis", {})
@@ -1163,6 +1252,7 @@ func _set_atlas_route(target: Dictionary) -> void:
 	if ride_event.active:
 		atlas.show_status("当前挑战进行中 · 完成或退出后可导航")
 	elif navigation.start(bike.position, target):
+		_reset_workshop_navigation()
 		_notify("开始导航 · "+target.title)
 		close_overlay()
 	else:
@@ -1172,6 +1262,7 @@ func _set_atlas_trip(title: String, stops: Array[Dictionary]) -> void:
 	if ride_event.active:
 		atlas.show_status("当前挑战进行中 · 完成或退出后可开始多站骑行")
 	elif navigation.start_trip(bike.position, title, stops):
+		_reset_workshop_navigation()
 		_notify("开始%s · 第一站 %s" % [title, stops[0].title])
 		close_overlay()
 	else:
@@ -1179,7 +1270,12 @@ func _set_atlas_trip(title: String, stops: Array[Dictionary]) -> void:
 
 func _clear_atlas_route() -> void:
 	navigation.clear()
+	_reset_workshop_navigation()
 	atlas.show_status("已清除自定义导航")
+
+func _reset_workshop_navigation() -> void:
+	rerun_offer.erase("navigating")
+	rerun_offer.erase("arrived")
 
 func _equip_from_garage(index: int) -> void:
 	if index < 0 or index >= Profiles.ALL.size() or not economy.owns(Profiles.ALL[index]):
@@ -1200,7 +1296,12 @@ func _load_garage_selection() -> void:
 
 func _buy_bike(index: int) -> void:
 	if index >= 0 and index < Profiles.ALL.size():
-		garage.refresh_economy(economy.buy(Profiles.ALL[index]))
+		var selected: Dictionary = Profiles.ALL[index]
+		var owned := economy.owns(selected)
+		var message := economy.buy(selected)
+		garage.refresh_economy(message)
+		if not owned and economy.owns(selected):
+			_mark_workshop_change(index)
 
 func _paint_bike(index: int, id: String) -> void:
 	if index >= 0 and index < Profiles.ALL.size():
@@ -1216,9 +1317,16 @@ func _upgrade_bike(index: int, key: String) -> void:
 		var selected: Dictionary = Profiles.ALL[index]
 		var before := economy.upgrade_level(selected, key)
 		var message := economy.upgrade(selected, key)
-		if index == bike_index and before != economy.upgrade_level(selected, key):
-			select_bike(index)
+		if before != economy.upgrade_level(selected, key):
+			if index == bike_index:
+				select_bike(index)
+			_mark_workshop_change(index)
 		garage.refresh_economy(message)
+
+func _mark_workshop_change(index: int) -> void:
+	workshop_change = {"index":index, "name":Profiles.ALL[index].name}
+	rerun_offer = {}
+	garage.set_test_route(workshop_change.name)
 
 func _redeem_code(code: String) -> void:
 	garage.refresh_economy(economy.redeem(code))

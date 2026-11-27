@@ -5,6 +5,7 @@ signal requested_equip(index: int)
 signal requested_purchase(index: int)
 signal requested_paint(index: int, id: String)
 signal requested_upgrade(index: int, key: String)
+signal requested_test_route
 signal requested_redeem(code: String)
 signal preview_profile_changed(profile: Dictionary)
 signal preview_throttle_changed(value: float)
@@ -122,6 +123,8 @@ var _back: Button
 var _wallet: PanelContainer
 var _balance: Label
 var _status: Label
+var _test_route: Button
+
 var _selection_info: Label
 var _code_display: Label
 var _filter_button: Button
@@ -185,6 +188,13 @@ func refresh_economy(message: String) -> void:
 	_sync_preview_paint()
 	preview_profile_changed.emit(_effective(_selected_index))
 
+func set_test_route(bike_name: String) -> void:
+	if _test_route == null:
+		return
+	_test_route.visible = not bike_name.is_empty()
+	_test_route.text = "View / F11  用新配置导航试车"
+	_test_route.tooltip_text = bike_name
+
 func handle_input(event: InputEvent) -> bool:
 	if not is_visible_in_tree() or _equip == null:
 		return false
@@ -237,6 +247,9 @@ func handle_input(event: InputEvent) -> bool:
 					_redeem_shortcut()
 				JOY_BUTTON_RIGHT_STICK:
 					_reset_view()
+				JOY_BUTTON_BACK:
+					if _view == View.BROWSE and _test_route.visible:
+						requested_test_route.emit()
 		return true
 	if event is InputEventKey:
 		return _handle_key(event)
@@ -281,6 +294,9 @@ func _handle_key(event: InputEventKey) -> bool:
 		KEY_HOME:
 			if event.pressed and not event.echo:
 				_reset_view()
+		KEY_F11:
+			if event.pressed and not event.echo and _view == View.BROWSE and _test_route.visible:
+				requested_test_route.emit()
 		KEY_SPACE:
 			if not preview_throttle_changed.has_connections():
 				return false
@@ -797,6 +813,9 @@ func _build_specs(parent: Control) -> void:
 	_rule(sections)
 	_status = _label(sections, "", 14, ACCENT, _bold)
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_test_route = _button(sections, "View / F11  导航试车", 0, 36, true)
+	_test_route.hide()
+	_test_route.pressed.connect(func(): requested_test_route.emit())
 	_action_shortcuts = _row(sections, 8)
 	_workshop_button = _button(_action_shortcuts, "Y  喷漆 / 改装", 0, 38)
 	_workshop_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL

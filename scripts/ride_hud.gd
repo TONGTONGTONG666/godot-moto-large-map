@@ -51,6 +51,11 @@ var _passenger_rows: Array[TextParagraph] = []
 var _passenger_size := Vector2.ZERO
 var _passenger_limit := -1.0
 var career_card: PackedStringArray = []
+var workshop_route_available := false
+var _offer_button: Button
+var _workshop_route_button: Button
+var _career_text := PackedStringArray()
+var _career_rows: Array[TextParagraph] = []
 var bonus_lost := false
 var _panel_finish := StyleBoxFlat.new()
 var regional_map := false
@@ -144,6 +149,14 @@ func add_action(text: String, action: Callable, row: HBoxContainer = null) -> Bu
 	button.pressed.connect(action)
 	(buttons if row == null else row).add_child(button)
 	return button
+
+func add_career_actions(switch_offer: Callable, route: Callable) -> void:
+	_offer_button = add_action("↑ / F9  换单", switch_offer)
+	_offer_button.reparent(self, false)
+	_offer_button.hide()
+	_workshop_route_button = add_action("F11  导航试车", route)
+	_workshop_route_button.reparent(self, false)
+	_workshop_route_button.hide()
 
 func add_event_actions(cycle: Callable, activate: Callable, retry: Callable, toggle_ghost: Callable) -> void:
 	event_buttons = HBoxContainer.new()
@@ -263,6 +276,10 @@ func _process(delta: float) -> void:
 		if _hide_tour_panel():
 			event_buttons.hide()
 			tour_buttons.hide()
+	if _offer_button != null:
+		_offer_button.visible = not stopped and passenger_job.get("change_offer", false)
+	if _workshop_route_button != null:
+		_workshop_route_button.visible = not stopped and workshop_route_available and not career_card.is_empty()
 	queue_redraw()
 
 func panel(rect: Rect2) -> void:
@@ -305,14 +322,16 @@ func _draw() -> void:
 	if not passenger_job.is_empty() and not stopped:
 		passenger_frame = _passenger_layout(w, h)
 	if not career_card.is_empty() and not stopped:
-		var corner := Vector2(24, h-237)
-		if Rect2(corner, Vector2(422, 83)).grow(8).intersects(passenger_frame) and passenger_frame.has_area():
-			corner.y = passenger_frame.position.y - 91
-		panel(Rect2(corner, Vector2(422, 83)))
+		var career_frame := _career_layout(h, passenger_frame)
+		panel(career_frame)
 		var tint := Color("#ffb89a") if bonus_lost else Color("#85e6c8")
-		words(corner + Vector2(16, 23), career_card[0], 15, tint)
-		words(corner + Vector2(16, 48), career_card[1], 16, white)
-		words(corner + Vector2(16, 69), career_card[2], 13, muted)
+		var cursor := career_frame.position + PASSENGER_PADDING
+		for index in _career_rows.size():
+			var row := _career_rows[index]
+			row.draw(get_canvas_item(), cursor, [tint, white, muted][index])
+			cursor.y += ceilf(row.get_size().y) + 3.0
+		if _workshop_route_button != null:
+			_workshop_route_button.position = cursor
 	if passenger_job.is_empty():
 		_draw_town_prompts(w, h, white, muted)
 	elif not stopped:
@@ -322,6 +341,8 @@ func _draw() -> void:
 			var row := _passenger_rows[index]
 			row.draw(get_canvas_item(), cursor, [NAV_COLOR, white, muted][index])
 			cursor.y += ceilf(row.get_size().y) + 3.0
+		if _offer_button != null:
+			_offer_button.position = cursor
 	if stopped:
 		draw_rect(Rect2(Vector2.ZERO,size),Color(.01,.02,.03,.55))
 		words(Vector2(w*.5-120,h*.5-20),"骑行已暂停",30,white)
@@ -347,7 +368,31 @@ func _passenger_layout(w: float, h: float) -> Rect2:
 			_passenger_rows.append(row)
 		_passenger_size += 2.0 * PASSENGER_PADDING + Vector2(0, 3 * (texts.size() - 1))
 	var x := clampf(floorf((w - _passenger_size.x) * .5), left, right - _passenger_size.x)
-	return Rect2(Vector2(x, h - 48.0 - _passenger_size.y), _passenger_size)
+	var extent := _passenger_size
+	if _offer_button != null and passenger_job.get("change_offer", false):
+		extent.y += _offer_button.get_combined_minimum_size().y + 3.0
+	return Rect2(Vector2(x, h - 48.0 - extent.y), extent)
+
+func _career_layout(h: float, passenger_frame: Rect2) -> Rect2:
+	var width := 422.0
+	if _career_text != career_card:
+		_career_text = career_card.duplicate()
+		_career_rows.clear()
+		for index in career_card.size():
+			var row := TextParagraph.new()
+			row.break_flags = TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE
+			row.add_string(career_card[index], font, PASSENGER_FONT_SIZES[index])
+			row.width = width - 2.0 * PASSENGER_PADDING.x
+			_career_rows.append(row)
+	var height := 2.0 * PASSENGER_PADDING.y + 3.0 * maxf(0, _career_rows.size() - 1)
+	for row in _career_rows:
+		height += ceilf(row.get_size().y)
+	if _workshop_route_button != null and workshop_route_available:
+		height += _workshop_route_button.get_combined_minimum_size().y + 3.0
+	var frame := Rect2(24.0, h - 154.0 - height, width, height)
+	if passenger_frame.has_area() and frame.grow(8.0).intersects(passenger_frame):
+		frame.position.y = passenger_frame.position.y - height - 8.0
+	return frame
 
 func _hide_tour_panel() -> bool:
 	return regional_map and ride_event != null and ride_event.is_tour() \
@@ -670,7 +715,8 @@ func _draw_navigation_prompt(w: float, white: Color, muted: Color) -> void:
 	panel(Rect2(x,324,width,87))
 	var header := "导航　" if navigation.trip_points.is_empty() else "%d / %d　" % [
 		navigation.leg+1, navigation.trip_points.size()]
-	draw_string(font,Vector2(x+14,347),header+navigation.destination.title,
+	var destination_title: String = "载客导航" if navigation.destination.get("requires_stop", false) and not passenger_job.is_empty() else header+navigation.destination.title
+	draw_string(font,Vector2(x+14,347),destination_title,
 		HORIZONTAL_ALIGNMENT_LEFT,width-28.0,14,muted)
 	draw_string(font,Vector2(x+14,373),navigation.instruction,
 		HORIZONTAL_ALIGNMENT_LEFT,width-28.0,18,white)

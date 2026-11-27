@@ -9,6 +9,10 @@ const SIGN_RADIUS := 125.0
 const PASSENGER_MASS := 68.0
 const MARK_COLOR := Color("#6eead0")
 const SAFE_BONUS := .15
+const CONTRACTS := ["standard", "comfort", "express", "all_weather"]
+const CONTRACT_LABELS := {"standard":"标准载客", "comfort":"平稳专车", "express":"加急快送", "all_weather":"路况专享"}
+const COMFORT_BRAKING := -6.0
+const COMFORT_SLIP := deg_to_rad(23.0)
 
 var terminals: Array[Dictionary] = []
 var trip: Dictionary = {}
@@ -26,6 +30,67 @@ var violation := ""
 var receipt: Dictionary = {}
 var weather_text := ""
 var guide_stage := 0
+var _selection := {}
+var _elapsed := 0.0
+var _had_impact := false
+var _rough := ""
+var _rough_seconds := 0.0
+var _road_rate := 0
+var _adapted := false
+var _surface := Vector2.ZERO
+var _night := false
+var _adapted_tires := false
+var _adapted_kind := false
+var _loose := false
+
+func offer_available(at: Vector3, speed: float, grounded: bool) -> bool:
+	return trip.is_empty() and grounded and speed < PARK_KPH and not nearest_terminal(at, PARK_RADIUS).is_empty()
+
+func cycle_offer(at: Vector3, speed: float = 0.0, grounded: bool = true) -> bool:
+	if not offer_available(at, speed, grounded):
+		return false
+	var station := nearest_terminal(at, PARK_RADIUS)
+	if _get_offer(station).is_empty():
+		return false
+	var index: int = _selection.get(station.id, 0)
+	_selection[station.id] = (index + 1) % CONTRACTS.size()
+	return true
+
+func update_conditions(surface: Vector2, night: bool, profile: Dictionary, loose: bool = false) -> void:
+	_surface = surface
+	_night = night
+	_loose = loose
+	_adapted_tires = profile.get("tire_upgrade", 0) >= 1
+	_adapted_kind = profile.get("kind", "") in ["adv", "dirt", "motard"]
+
+func sample_comfort(delta: float, acceleration: float, slip: float) -> void:
+	if trip.get("contract") != "comfort" or not _rough.is_empty():
+		return
+	var braking := acceleration <= COMFORT_BRAKING
+	_rough_seconds = _rough_seconds + delta if braking or absf(slip) >= COMFORT_SLIP else 0.0
+	if _rough_seconds >= .18:
+		_rough = "急刹" if braking else "甩尾"
+
+func _conditions(offer: Dictionary) -> Vector2i:
+	var mountain: bool = offer.features.contains("山路多弯")
+	var rate := 30 if _surface.y >= .12 else (25 if _surface.x >= .12 else (20 if _night or mountain else 0))
+	var adapted := rate > 0 and (_adapted_tires or (_adapted_kind and (mountain or _loose or _surface.length_squared() >= .0144)))
+	return Vector2i(rate, int(adapted))
+
+func contract_status() -> String:
+	match trip.get("contract", "standard"):
+		"comfort":
+			var reason := violation if not violation.is_empty() else _rough
+			return "舒适小费 +25%" if reason.is_empty() else "舒适小费取消 · " + reason
+		"express":
+			var remaining := float(trip.time_limit) - _elapsed
+			if _had_impact:
+				return "急送奖取消 · 发生碰撞"
+			return "剩余 %d 秒 · 急送 +35%%" % ceili(remaining) if remaining >= 0.0 else "已超时 · 急送奖取消"
+		"all_weather":
+			var text := "路况津贴 +%d%%" % _road_rate if _road_rate > 0 else "等待雨雪、夜间或山路"
+			return text + " · 适配 +10%" if _adapted else text
+	return "遵守信号与限速，平稳送达后结算"
 
 func start_harbor_guide() -> void:
 	if _wallet.trips_completed == 0:
@@ -60,6 +125,15 @@ func update(delta: float, at: Vector3, available: bool, speed: float, limit: int
 			violation = "闯红灯"
 		elif _speeding_seconds >= 4.0:
 			violation = "持续超速"
+		if not violation.is_empty():
+			_wallet.break_safe_streak()
+	if not trip.is_empty() and available:
+		_elapsed += delta
+		_had_impact = _had_impact or not impact.is_empty()
+		if trip.contract == "all_weather":
+			var eligible := _conditions(trip)
+			_road_rate = maxi(_road_rate, eligible.x)
+			_adapted = _adapted or eligible.y > 0
 	_scan_left -= delta
 	if _scan_left > 0.0:
 		return
@@ -88,26 +162,39 @@ func nearest_terminal(at: Vector3, radius: float = STOP_HINT_RADIUS) -> Dictiona
 			radius = Vector2(at.x-terminal.at.x, at.z-terminal.at.z).length()
 	return best
 
-func prompt(at: Vector3, speed: float) -> Dictionary:
+func has_station_prompt(at: Vector3) -> bool:
+	return not _nearest.is_empty() and _within(at, _nearest.at, STOP_HINT_RADIUS)
+
+func prompt(at: Vector3, speed: float, grounded: bool = true) -> Dictionary:
 	if not trip.is_empty():
 		var dest: Dictionary = trip.destination
 		var arriving := _within(at, dest.at, STOP_HINT_RADIUS)
-		var fee := _fare()
-		return {"title": "送往 %s · $%s" % [_destination_name(dest), Economy.money(fee)],
+		return {"title": "送往 %s" % _destination_name(dest),
 			"hint": (_park_hint(at, dest, speed, "A / F5  送达结算") if arriving \
 			else ("沿导航前往下客点" if _nav.destination.get("id") == dest.id else "A / F5  恢复载客导航")),
-			"detail": trip.features + " · " + weather_text,
+			"detail": "%s · %s · 预计 $%s" % [trip.features, weather_text, Economy.money(_fare())],
 			"interact": arriving or _nav.destination.get("id") != dest.id}
-	if _nearest.is_empty() or not _within(at, _nearest.at, STOP_HINT_RADIUS):
+	if not has_station_prompt(at):
 		return {}
 	var offer := _get_offer(_nearest)
 	if offer.is_empty():
 		return {}
 	var location: Dictionary = offer.destination
+	var contract := _contract_for(_nearest)
+	var change := grounded and speed < PARK_KPH and _within(at, _nearest.at, PARK_RADIUS)
+	var description := "安全驾驶 +15%"
+	match contract:
+		"comfort": description = "平稳且无违章 +25%"
+		"express": description = "%d 秒内零碰撞 +35%%" % int(offer.time_limit)
+		"all_weather":
+			var eligible := _conditions(offer)
+			description = "路况 +%d%% · 适配 +%d%%" % [eligible.x, eligible.y * 10] if eligible.x > 0 else "符合路况 +20%～30% · 适配 +10%"
 	return {"title": "%s → %s   基础 $%s" % [_nearest.get("short", _nearest.title),
 		location.get("short", location.title), Economy.money(offer.pay)],
-		"hint": "%s  ·  %s" % [_park_hint(at, _nearest, speed, "A / F5  接客"),
-			Navigation.distance_text(offer.metres)], "detail": offer.features + " · " + weather_text, "interact": true}
+		"hint": "%s · %s%s" % [_park_hint(at, _nearest, speed, "A / F5 接客"),
+			Navigation.distance_text(offer.metres), " · ↑ / F9 换单" if change else ""],
+		"detail": "%s · %s\n%s · %s" % [CONTRACT_LABELS[contract], description, offer.features, weather_text],
+		"interact": true, "change_offer":change}
 
 func interact(at: Vector3, speed: float, grounded: bool) -> String:
 	if not trip.is_empty():
@@ -115,14 +202,13 @@ func interact(at: Vector3, speed: float, grounded: bool) -> String:
 		if _within(at, target.at, STOP_HINT_RADIUS):
 			if not grounded or speed >= PARK_KPH or not _within(at, target.at, PARK_RADIUS):
 				return "减速后驶入青色下客区，停稳再结算"
-			var fee := _fare()
-			if not _wallet.finish_trip(trip.sequence, fee):
+			var payout := _payout()
+			if not _wallet.finish_passenger_trip(trip.sequence, payout.total, violation.is_empty()):
 				return "未能保存车费，订单已保留"
-			var bonus := fee-int(trip.pay)
-			receipt = {"base":int(trip.pay),"bonus":bonus,"total":fee,"metres":trip.metres,"reason":violation}
+			receipt = payout
 			guide_stage = 0
-			cancel()
-			return "载客完成 · $%d 基础费 + $%d 安全奖金 = $%d" % [receipt.base, bonus, fee]
+			_clear_trip()
+			return "载客完成 · 共到账 $%s" % Economy.money(receipt.total)
 		if _nav.destination.get("id") != target.id:
 			return "已恢复载客导航" if _nav.start(at, target) else "请先驶回道路再恢复导航"
 		return ""
@@ -134,7 +220,19 @@ func interact(at: Vector3, speed: float, grounded: bool) -> String:
 	var offer := _get_offer(terminal)
 	if offer.is_empty() or not _nav.start(at, offer.destination):
 		return "暂时没有可走的接单路线"
-	trip = offer
+	trip = offer.duplicate()
+	trip.contract = _contract_for(terminal)
+	_selection.erase(terminal.id)
+	_elapsed = 0.0
+	_had_impact = false
+	_rough = ""
+	_rough_seconds = 0.0
+	_road_rate = 0
+	_adapted = false
+	if trip.contract == "all_weather":
+		var eligible := _conditions(trip)
+		_road_rate = eligible.x
+		_adapted = eligible.y > 0
 	_speeding_seconds = 0.0
 	violation = ""
 	receipt = {}
@@ -144,6 +242,11 @@ func interact(at: Vector3, speed: float, grounded: bool) -> String:
 	return "乘客已上车 · %s · $%s" % [trip.destination.title, Economy.money(trip.pay)]
 
 func cancel() -> void:
+	if not trip.is_empty() and not violation.is_empty():
+		_wallet.break_safe_streak()
+	_clear_trip()
+
+func _clear_trip() -> void:
 	if not trip.is_empty() and _nav.destination.get("id") == trip.destination.id:
 		_nav.clear()
 	trip = {}
@@ -152,8 +255,32 @@ func cancel() -> void:
 	_scan_left = 0.0
 
 func _fare() -> int:
+	return _payout().total
+
+func _payout() -> Dictionary:
 	var base := int(trip.pay)
-	return base if not violation.is_empty() else base + roundi(base * SAFE_BONUS)
+	var safe := violation.is_empty()
+	var streak := _wallet.safe_streak + 1 if safe else 0
+	var bonus := roundi(base * SAFE_BONUS) if safe else 0
+	var streak_bonus := roundi(base * clampi(streak - 1, 0, 4) * .05)
+	var contract_bonus := 0
+	var adaptation := 0
+	match trip.contract:
+		"comfort":
+			if safe and _rough.is_empty():
+				contract_bonus = roundi(base * .25)
+		"express":
+			if not _had_impact and _elapsed <= trip.time_limit:
+				contract_bonus = roundi(base * .35)
+		"all_weather":
+			contract_bonus = roundi(base * _road_rate * .01)
+			adaptation = roundi(base * .10) if _adapted else 0
+	return {"base":base, "bonus":bonus, "contract_bonus":contract_bonus, "adaptation":adaptation, "streak_bonus":streak_bonus,
+		"streak":streak, "contract":trip.contract, "total":base + bonus + contract_bonus + adaptation + streak_bonus,
+		"metres":trip.metres, "reason":violation}
+
+func _contract_for(source: Dictionary) -> String:
+	return CONTRACTS[int(_selection.get(source.id, 0))]
 
 func _get_offer(source: Dictionary) -> Dictionary:
 	if terminals.size() <= 1:
@@ -179,6 +306,9 @@ func _get_offer(source: Dictionary) -> Dictionary:
 			continue
 		_offer = {"source": source, "destination": target, "metres": metres, "features": _features(route),
 			"sequence": _wallet.trips_completed, "pay": 100+roundi(metres*.061/10.0)*10}
+		# 以城市混合路网平均时速估算，另给停车时间和 15% 路程余量。
+		var pace := 36.0 if not _offer.features.contains("高速长途") else 48.0
+		_offer.time_limit = ceili(metres * 3.6 / pace * 1.15 + 18.0)
 		break
 	return _offer
 

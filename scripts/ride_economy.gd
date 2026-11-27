@@ -29,6 +29,7 @@ const STARTER_IDS := ["street", "sport", "adv", "dirt", "city", "touring", "mota
 var balance := STARTING_CASH
 var equipped := "street"
 var trips_completed := 0
+var safe_streak := 0
 var save_path := ""
 var _owned := {}
 var _builds := {}
@@ -45,6 +46,7 @@ func load_career(path: String, garage_path: String = LEGACY_GARAGE) -> void:
 		balance = clampi(int(data.get_value("career", "balance", STARTING_CASH)), 0, CASH_LIMIT)
 		equipped = str(data.get_value("career", "equipped", "street"))
 		trips_completed = maxi(0, int(data.get_value("career", "trips_completed", 0)))
+		safe_streak = maxi(0, int(data.get_value("career", "safe_streak", 0)))
 		_owned = _dictionary(data.get_value("career", "owned", {}))
 		_builds = _dictionary(data.get_value("career", "builds", {}))
 		_rewards = _dictionary(data.get_value("career", "rewards", {}))
@@ -171,10 +173,25 @@ func claim_roadbook() -> bool:
 	return _commit(before)
 
 func finish_trip(sequence: int, pay: int) -> bool:
+	return _finish_trip(sequence, pay, null)
+
+func finish_passenger_trip(sequence: int, pay: int, clean: bool) -> bool:
+	return _finish_trip(sequence, pay, clean)
+
+func break_safe_streak() -> bool:
+	if safe_streak == 0:
+		return true
+	var before := _snapshot()
+	safe_streak = 0
+	return _commit(before)
+
+func _finish_trip(sequence: int, pay: int, clean: Variant) -> bool:
 	if sequence != trips_completed or pay <= 0:
 		return false
 	var before := _snapshot()
 	trips_completed += 1
+	if clean != null:
+		safe_streak = safe_streak + 1 if clean else 0
 	balance = mini(CASH_LIMIT, balance+pay)
 	return _commit(before)
 
@@ -211,7 +228,7 @@ static func _dictionary(value: Variant) -> Dictionary:
 	return value if value is Dictionary else {}
 
 func _snapshot() -> Dictionary:
-	return {"balance": balance, "equipped": equipped, "trips_completed": trips_completed,
+	return {"balance": balance, "equipped": equipped, "trips_completed": trips_completed, "safe_streak": safe_streak,
 		"owned": _owned.duplicate(), "builds": _builds.duplicate(true), "rewards": _rewards.duplicate()}
 
 func _commit(before: Dictionary) -> bool:
@@ -223,6 +240,7 @@ func _commit(before: Dictionary) -> bool:
 	balance = before.balance
 	equipped = before.equipped
 	trips_completed = before.trips_completed
+	safe_streak = before.safe_streak
 	_owned = before.owned
 	_builds = before.builds
 	_rewards = before.rewards
@@ -231,7 +249,7 @@ func _commit(before: Dictionary) -> bool:
 
 func _write() -> Error:
 	var data := ConfigFile.new()
-	for key: String in ["balance", "equipped", "trips_completed"]:
+	for key: String in ["balance", "equipped", "trips_completed", "safe_streak"]:
 		data.set_value("career", key, get(key))
 	data.set_value("career", "owned", _owned)
 	data.set_value("career", "builds", _builds)
