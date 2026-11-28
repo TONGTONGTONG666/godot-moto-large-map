@@ -54,6 +54,17 @@ func setup(world: Node3D) -> void:
 	_lake.clear()
 	_river.clear()
 	_roads.clear()
+	if "is_monterey" in world:
+		area = world.bounds
+		_regions = [["Monterey · Cannery Row", Vector2.ZERO, 0.0]]
+		for route: Dictionary in world.routes:
+			_add_road(route.points, route.category == "arterial", false, false, false, false, route.category)
+		for coast: PackedVector2Array in world.coastlines:
+			var line := PackedVector3Array()
+			for at: Vector2 in coast:
+				line.append(Vector3(at.x, 0.0, at.y))
+			_add_road(line, false, false, false, false, false, "shore")
+		return
 	_regions = REGIONS.duplicate()
 	area = ORIGINAL_AREA
 	var island := PackedVector2Array()
@@ -222,6 +233,9 @@ func _draw_road_layer(visible: Rect2, hierarchy: int) -> void:
 			continue
 		var points: PackedVector2Array = road.detail if zoom >= .35 else road.broad
 		var line := _project(points)
+		if road.kind == "shore":
+			draw_polyline(line, Color("#618990"), 1.5, true)
+			continue
 		var width := 3.0 if road.main else 1.7
 		width += clampf((zoom-.22)*1.55,0.0,3.2)
 		var tint := Color("#bbd3cb") if road.main else Color("#91aaa1")

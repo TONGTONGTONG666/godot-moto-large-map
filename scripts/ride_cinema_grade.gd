@@ -6,6 +6,8 @@ const CLEAN := 7
 const IDS := ["imax", "gt", "horizon", "storm", "chrome", "aurora", "tokyo", "agx"]
 const NAMES := ["IMAX 史诗海岸", "GT 海岸德味大片", "地平线黄金落日", "北欧暗黑风暴",
 	"富士 Classic Chrome", "极光星海之夜", "东京湾宽银幕霓虹", "原版纯净 AgX"]
+const MONTEREY_LOOKS := [4, 2, 3]
+const MONTEREY_NAMES := ["白天 · 自然纪实", "黄昏 · 地平线暖阳", "夜晚 · 冷湿柏油"]
 
 # 顺序为日间阴影、夜间阴影、高光偏色，以及对比、饱和、植被校色。
 const PALETTES := [
@@ -103,6 +105,13 @@ func setup(parent: Node) -> void:
 	_layer.add_child(screen)
 	screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	select(index)
+
+func release() -> void:
+	bind_sky(null)
+	if _finish != null:
+		_finish.set_shader_parameter("day_lut", null)
+		_finish.set_shader_parameter("night_lut", null)
+	_luts.clear()
 
 func select(style: int, overlay_open := false) -> void:
 	index = style

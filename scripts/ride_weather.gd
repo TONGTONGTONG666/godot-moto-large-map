@@ -173,6 +173,14 @@ func set_quality(next_quality: Quality) -> void:
 		_rain.multimesh.visible_instance_count = PARTICLES[quality].x
 		_snow.multimesh.visible_instance_count = PARTICLES[quality].y
 
+func set_monterey_weather(wet: bool) -> void:
+	aurora_override = 0.0
+	set_weather(Mode.LIGHT_RAIN if wet else Mode.SUNNY, 0.0)
+	if wet:
+		_surface_state.x = 0.92
+		_surface_from = _surface_state
+	_world_surfaces.apply(_surface_state, _storm.x)
+
 func _physics_process(delta: float) -> void:
 	_advance_weather(delta)
 
@@ -325,7 +333,7 @@ func _thunder_sample(seconds: float) -> Vector2:
 func _add_valley_mist(world: Node3D) -> void:
 	if _environment == null or DisplayServer.get_name() == "headless" \
 			or RenderingServer.get_current_rendering_method() != "forward_plus" \
-			or not "regional" in world or world.regional == null:
+			or "is_monterey" in world or not "regional" in world or world.regional == null:
 		return
 	_mist_finish = ShaderMaterial.new()
 	_mist_finish.shader = ValleyMist

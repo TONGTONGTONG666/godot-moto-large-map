@@ -17,6 +17,10 @@ const LIGHTING_INTERVAL := .35
 const HEADLAMP_ENERGY := 6.5
 const HEADLAMP_MOUNT := Transform3D(Basis(Vector3.RIGHT, -3.6 * PI / 180.0), Vector3(0.0, .92, -.73))
 const COCKPIT_FILL_MOUNT := Vector3(0.0, 1.66, -.79)
+const MONTEREY_HOURS := [11.5, 17.75, 21.5]
+const MONTEREY_SUN := [Vector2(-58.0, -142.0), Vector2(-8.0, 73.0), Vector2(-26.0, 105.0)]
+const MONTEREY_KEY := [Color("#fff5e9"), Color("#ffb675"), Color("#7d9dcc")]
+const MONTEREY_FOG := [Color("#b0c4d1"), Color("#db9d73"), Color("#23394e")]
 
 var hour := 15.6
 var automatic := true
@@ -41,6 +45,7 @@ var _sun: DirectionalLight3D
 var _cinema_bias := Vector3.ZERO
 var _sunlit_materials: Array[ShaderMaterial] = []
 var _last_sunlight := -1.0
+var _monterey_light := -1
 
 func setup(world: Node3D, weather: Weather, bike: Node3D, bike_layer: int = 0) -> void:
 	_world = world
@@ -140,7 +145,7 @@ func aim_headlamp(chassis: Transform3D) -> void:
 		_cockpit_fill.position = chassis * COCKPIT_FILL_MOUNT
 
 func step(delta: float) -> void:
-	if not running:
+	if not running or _monterey_light >= 0:
 		return
 	_forecast_time += delta
 	while _forecast_time >= float(FORECAST[_forecast_index][1]):
@@ -162,6 +167,7 @@ func set_hour(value: float) -> void:
 	_light_day(_update_local_lighting(harbor), harbor)
 
 func set_mode(name: String, seconds: float = MANUAL_TRANSITION) -> void:
+	_monterey_light = -1
 	var selection := name.strip_edges().to_lower().replace("-", "_").replace(" ", "_")
 	var target: int = FORECAST[_forecast_index][0]
 	automatic = selection == "auto"
@@ -173,6 +179,8 @@ func set_mode(name: String, seconds: float = MANUAL_TRANSITION) -> void:
 	_weather.set_weather(target, seconds)
 
 func cycle() -> void:
+	if _monterey_light >= 0:
+		return
 	var next := 0 if automatic else MANUAL_MODES.find(_weather.mode) + 1
 	if next == MANUAL_MODES.size():
 		set_mode("auto")
@@ -196,6 +204,13 @@ func set_cinema_bias(bias: Vector3) -> void:
 	_cinema_bias = bias
 	if is_instance_valid(_world):
 		set_hour(hour)
+
+func set_monterey_light(preset: int) -> void:
+	_monterey_light = preset
+	automatic = false
+	_weather.set_monterey_weather(preset == 2)
+	set_hour(MONTEREY_HOURS[preset])
+	_world.refresh_reflections()
 
 func _harbor_blend() -> float:
 	if not is_instance_valid(_bike):
@@ -266,12 +281,33 @@ func _light_day(solar: float, harbor: float) -> void:
 		_environment.fog_light_color = night_fog.lerp(Color("#adc4d1"), day).lerp(Color("#dfb495"), horizon * .83) * tint
 		_environment.fog_density = lerpf(.00072, lerpf(.00040, .00048, harbor), day) + horizon * .00020
 	if _sky != null:
+		if _monterey_light >= 0:
+			day = [1.0, 0.61, 0.0][_monterey_light]
+			horizon = [0.0, 0.93, 0.0][_monterey_light]
+			_sky.set_shader_parameter("monterey_clear_air", [0.85, 0.22, 0.0][_monterey_light])
 		if day != _sky_phase.x:
 			_sky.set_shader_parameter("daylight", day)
 		if horizon != _sky_phase.y:
 			_sky.set_shader_parameter("twilight", horizon)
-		if horizon > 0.0 and is_instance_valid(_sun):
+		if _monterey_light >= 0:
+			_apply_monterey_light()
+		if (horizon > 0.0 or _monterey_light >= 0) and is_instance_valid(_sun):
 			_sky.set_shader_parameter("sun_direction", _sun.global_basis.z)
 		_sky_phase = Vector2(day, horizon)
 	if is_instance_valid(_weather):
 		_weather.refresh_daylight(day)
+
+func _apply_monterey_light() -> void:
+	var preset := _monterey_light
+	var aiming: Vector2 = MONTEREY_SUN[preset]
+	_sun.rotation_degrees = Vector3(aiming.x, aiming.y, 0.0)
+	_sun.light_color = MONTEREY_KEY[preset]
+	_sun.light_energy = [2.0, 2.15, 0.17][preset]
+	_sun.shadow_enabled = preset != 2
+	_environment.tonemap_exposure = [1.03, 1.08, 1.05][preset]
+	_environment.ambient_light_energy = [0.52, 0.42, 0.39][preset]
+	_environment.fog_light_color = MONTEREY_FOG[preset]
+	_environment.fog_density = [0.00024, 0.00125, 0.00073][preset]
+	_environment.fog_sky_affect = [0.06, 0.18, 0.25][preset]
+	_environment.ssr_enabled = preset == 2
+	_world.set_sea_sun_direction(_sun.global_basis.z)

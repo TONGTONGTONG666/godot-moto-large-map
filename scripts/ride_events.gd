@@ -293,7 +293,7 @@ func supply_route_name() -> String:
 	return "风电碎石线" if supply_gravel else "海岸铺装线"
 
 func cycle(direction: int) -> void:
-	if active:
+	if active or courses.is_empty():
 		return
 	selection = posmod(selection+direction, EVENT_IDS.size())
 	result = ""
@@ -302,6 +302,8 @@ func cycle(direction: int) -> void:
 	slowest_gate = -1
 
 func launch(kind: String) -> Transform3D:
+	if courses.is_empty():
+		return Transform3D.IDENTITY
 	comparison = {}
 	var course := courses[selection]
 	var points: PackedVector3Array = course.points
@@ -547,6 +549,8 @@ func parking_seconds() -> float:
 	return SERVICE_STOP_SECONDS if is_north_service() else .8
 
 func target() -> Vector3:
+	if courses.is_empty():
+		return Vector3.ZERO
 	var course: Dictionary = courses[selection]
 	if is_circuit() and not moving:
 		return course.gates[-1].position
@@ -559,7 +563,7 @@ func target() -> Vector3:
 	return course.gates[-1].position
 
 func gate_count() -> int:
-	return courses[selection].gates.size()
+	return 0 if courses.is_empty() else courses[selection].gates.size()
 
 func objective() -> String:
 	if is_circuit():
@@ -620,7 +624,7 @@ func _best_section() -> String:
 	return EVENT_IDS[selection]+"_gravel" if selection == SUPPLY and supply_gravel else EVENT_IDS[selection]
 
 func is_delivery() -> bool:
-	return selection == 0 or selection == SUPPLY or is_north_service() or courses[selection].get("rule") == "cargo"
+	return not courses.is_empty() and (selection == 0 or selection == SUPPLY or is_north_service() or courses[selection].get("rule") == "cargo")
 
 func parking() -> bool:
 	if sampling():
@@ -636,16 +640,16 @@ func sampling() -> bool:
 	return _sample_bays.has(selection) and _sample_bays[selection].has(gate_index)
 
 func is_pace() -> bool:
-	return courses[selection].get("rule") == "pace"
+	return not courses.is_empty() and courses[selection].get("rule") == "pace"
 
 func is_circuit() -> bool:
-	return courses[selection].get("rule") == "circuit"
+	return not courses.is_empty() and courses[selection].get("rule") == "circuit"
 
 func speed_band() -> Vector2i:
-	return courses[selection].get("band",Vector2i.ZERO)
+	return Vector2i.ZERO if courses.is_empty() else courses[selection].get("band",Vector2i.ZERO)
 
 func is_time_trial() -> bool:
-	return selection == 1 or selection == 2 or selection == QUARRY_TRIAL or courses[selection].get("rule") == "trial"
+	return not courses.is_empty() and (selection == 1 or selection == 2 or selection == QUARRY_TRIAL or courses[selection].get("rule") == "trial")
 
 func _replay_section() -> String:
 	return "replay_"+EVENT_IDS[selection]
@@ -793,6 +797,8 @@ func save_records() -> void:
 			push_warning("Could not save ride records: %s" % error_string(error))
 
 func _update_marker() -> void:
+	if _posts == null:
+		return
 	var at_bay := active and parking()
 	if _circuit_line != null:
 		_circuit_line.visible = active and is_circuit()
@@ -830,7 +836,8 @@ func _play(stream: AudioStreamWAV, sound: bool) -> void:
 		_chime.play()
 
 func stop_audio() -> void:
-	_chime.stop()
+	if _chime != null:
+		_chime.stop()
 
 static func format_time(seconds: float) -> String:
 	var tenths := roundi(seconds*10.0)

@@ -106,11 +106,12 @@ func setup(world: Node3D, tour: Tour, town: Town, events: Events, speed_traps: S
 		var place := terminal.duplicate()
 		place.category = 5
 		place.minzoom = 0.0
-		place.hint = "骑进青色车位停稳后按 A 接客。跨城里程决定车费。"
+		place.hint = "骑进青色车位停稳后按 A 接客。行程里程决定车费。"
 		_add(place)
 		if str(place.get("job_kind", "")) == "depot":
 			_city_stations.append(place)
-	_add_frontier_places(world)
+	if not "is_monterey" in world:
+		_add_frontier_places(world)
 
 func _add_frontier_places(world: Node3D) -> void:
 	for site: Dictionary in world.regional.landmarks:
@@ -351,6 +352,8 @@ func _show_city_station(index: int) -> void:
 	_update_candidate()
 
 func _cycle_trip(direction: int) -> void:
+	if "is_monterey" in _world:
+		return
 	var index := trip_index+direction
 	if trip_index < 0:
 		index = 0 if direction > 0 else RIDES.size()-1
@@ -495,7 +498,7 @@ func _draw() -> void:
 		for index: int in _city_stations.size():
 			var bounds := Rect2(x,y+276+35*index,width,30)
 			_button(bounds,_city_stations[index].title,func(): _show_city_station(index),_city_index == index)
-	else:
+	elif not "is_monterey" in _world:
 		_label(Vector2(x,y+263),"推荐骑行路线",17,TEXT)
 		for index: int in RIDES.size():
 			var bounds := Rect2(x,y+276+52*index,width,44)

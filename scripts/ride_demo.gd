@@ -3,6 +3,7 @@ const Profiles = preload("res://scripts/bike_profiles.gd")
 const Model = preload("res://scripts/control_model.gd")
 const Motion = preload("res://scripts/ride_motion.gd")
 const Yard = preload("res://scripts/plugin_coast_world.gd")
+const Monterey = preload("res://scripts/monterey_world.gd")
 const CollisionResponse = preload("res://scripts/coast_collision.gd")
 const Visual = preload("res://scripts/detailed_bike.gd")
 const Rider = preload("res://scripts/ride_rider.gd")
@@ -160,8 +161,12 @@ var _audition_loaded: Dictionary = {}
 var _audition_throttle := 0.0
 var _audition_rpm := EngineSound.IDLE_RPM
 
+var legacy_world := false
+var monterey_light_index := 0
+
 func _ready() -> void:
 	var args: PackedStringArray = OS.get_cmdline_user_args()
+	legacy_world = legacy_world or args.has("--legacy-world")
 	testing = testing or args.has("--testing")
 	economy.load_career("" if testing else Economy.SAVE_PATH)
 	if not testing:
@@ -176,7 +181,7 @@ func _ready() -> void:
 	for arg: String in args:
 		if arg.begins_with("--ride-capture="):
 			capture_path = arg.trim_prefix("--ride-capture=")
-	get_window().title = "Coast Ride · 五城公路"
+	get_window().title = "Coast Ride · 五城公路" if legacy_world else "Monterey Ride · 加州罐头厂街"
 	if DisplayServer.get_name() != "headless":
 		get_viewport().use_taa = true
 		get_viewport().mesh_lod_threshold = 2.0
@@ -195,17 +200,22 @@ func _ready() -> void:
 	model.rear_enabled = true
 	model.configure(profile)
 	motion.configure(profile)
-	world = Yard.new()
+	world = Yard.new() if legacy_world else Monterey.new()
 	add_child(world)
-	SPAWN = Vector3(world.Layout.road_point(asin(80.0/555.0)).x-2.8,world.Layout.road_height(80)+.12,80)
-	var path_direction: Vector3 = world.Layout.road_point(asin(79.0/555.0))-world.Layout.road_point(asin(80.0/555.0))
-	spawn_yaw = atan2(-path_direction.x,-path_direction.z)
+	if legacy_world:
+		SPAWN = Vector3(world.Layout.road_point(asin(80.0/555.0)).x-2.8,world.Layout.road_height(80)+.12,80)
+		var path_direction: Vector3 = world.Layout.road_point(asin(79.0/555.0))-world.Layout.road_point(asin(80.0/555.0))
+		spawn_yaw = atan2(-path_direction.x,-path_direction.z)
+		_island_ground_body = world.terrain.collision.get_rid()
+	else:
+		var start: Transform3D = world.get_spawn_transform()
+		SPAWN = start.origin
+		spawn_yaw = world.spawn_yaw
 	bike = CharacterBody3D.new()
 	bike.name = "Motorcycle"
 	bike.collision_layer = 2
 	bike.collision_mask = 1
 	bike.floor_snap_length = 0.65
-	_island_ground_body = world.terrain.collision.get_rid()
 	var collider: CollisionShape3D = CollisionShape3D.new()
 	var shape := ConvexPolygonShape3D.new()
 	var corners := PackedVector3Array()
@@ -224,7 +234,7 @@ func _ready() -> void:
 	add_child(bike)
 	# Terrain3D already supplies continuous ground beneath the road. The road
 	# generator's overlapping mesh edges otherwise trap the chassis at the shoulder.
-	for road_body: Node in get_tree().get_nodes_in_group("road"):
+	for road_body: Node in get_tree().get_nodes_in_group("road") if legacy_world else []:
 		if road_body is PhysicsBody3D:
 			bike.add_collision_exception_with(road_body)
 			road_body.set_meta("loose_tire_surface", 0)
@@ -240,9 +250,10 @@ func _ready() -> void:
 	camera.fov = 76.0
 	camera.current = true
 	add_child(camera)
-	world.terrain.set_camera(camera)
 	add_child(ride_event)
-	ride_event.setup(world, SPAWN, testing)
+	if legacy_world:
+		world.terrain.set_camera(camera)
+		ride_event.setup(world, SPAWN, testing)
 	add_child(weather)
 	weather.setup(world, camera)
 	if DisplayServer.get_name() != "headless":
@@ -254,10 +265,12 @@ func _ready() -> void:
 		cinema_grade.bind_sky(environment.sky.sky_material as ShaderMaterial)
 	cinema_grade.setup(self)
 	weather_clock.running = not testing
+	if not legacy_world:
+		select_monterey_light(0)
 	for arg: String in args:
-		if arg.begins_with("--weather="):
+		if legacy_world and arg.begins_with("--weather="):
 			weather_clock.set_mode(arg.trim_prefix("--weather="),0.0)
-		elif arg.begins_with("--hour=") and arg.trim_prefix("--hour=").is_valid_float():
+		elif legacy_world and arg.begins_with("--hour=") and arg.trim_prefix("--hour=").is_valid_float():
 			weather_clock.set_hour(float(arg.trim_prefix("--hour=")))
 	if DisplayServer.get_name() != "headless":
 		mirrors = Mirrors.new()
@@ -265,15 +278,19 @@ func _ready() -> void:
 		add_child(mirrors)
 		mirrors.bind_bike(visual, bike)
 	add_child(speed_traps)
-	speed_traps.setup(world, ride_event)
-	coast_tour.setup(world, testing)
+	if legacy_world:
+		speed_traps.setup(world, ride_event)
+		coast_tour.setup(world, testing)
+	else:
+		coast_tour.road_map.build(world.routes)
 	navigation.road_map = coast_tour.road_map
 	add_child(passenger_jobs)
-	passenger_jobs.setup(_passenger_terminals(), economy, navigation)
+	passenger_jobs.setup(_passenger_terminals(), economy, navigation, not legacy_world)
 	add_child(town)
-	town.setup(world, coast_tour)
-	if not testing:
-		ride_event.selection = Events.TOUR
+	if legacy_world:
+		town.setup(world, coast_tour)
+		if not testing:
+			ride_event.selection = Events.TOUR
 	var layer: CanvasLayer = CanvasLayer.new()
 	layer.layer = 5
 	add_child(layer)
@@ -283,16 +300,20 @@ func _ready() -> void:
 	hud.speed_traps = speed_traps
 	hud.coast_tour = coast_tour
 	hud.town = town
-	hud.set_map(world.routes, world.mainland.outline, world.mainland.east.outline,
-		world.mainland.inland.river, world.mainland.north.PONDS)
+	if legacy_world:
+		hud.set_map(world.routes, world.mainland.outline, world.mainland.east.outline,
+			world.mainland.inland.river, world.mainland.north.PONDS)
+	else:
+		hud.set_monterey_map(world.routes)
 	hud.add_event_actions(cycle_event, activate_or_interact, retry_trial, toggle_ghost)
 	hud.add_career_actions(cycle_passenger_offer, start_workshop_navigation)
-	hud.add_tour_actions(next_tour_stop, claim_roadbook_reward)
-	hud.add_supply_actions(ride_event.cycle_supply_route)
+	if legacy_world:
+		hud.add_tour_actions(next_tour_stop, claim_roadbook_reward)
+		hud.add_supply_actions(ride_event.cycle_supply_route)
 	hud.add_action("View / M 地图", open_atlas)
 	hud.add_action("B / Tab 车库", open_garage)
-	hud.add_action("F6 城区", visit_city)
-	hud.add_action("F7 风格", cycle_cinema_style)
+	hud.add_action("F6 城区" if legacy_world else "F6 罐头厂街", visit_city)
+	hud.add_action("F7 风格" if legacy_world else "F7 昼 / 昏 / 夜", cycle_cinema_style)
 	hud.add_action("Y / V 视角", toggle_camera)
 	hud.add_action("X / R 复位", reset_bike)
 	mute_button = hud.add_action("F10 声音：开", toggle_sound)
@@ -355,7 +376,7 @@ func _ready() -> void:
 			_start_in_region(arg.trim_prefix("--start-city="))
 		elif arg.begins_with("--start-harbor-sample="):
 			_start_harbor_sample(arg.trim_prefix("--start-harbor-sample="))
-		elif arg == "--start-practice":
+		elif arg == "--start-practice" and legacy_world:
 			_start_at_practice_pad()
 	if args.has("--cape-display-paint") and profile.id == "street" \
 			and String(profile.get("custom_paint", "")).is_empty():
@@ -604,8 +625,8 @@ func _physics_process(delta: float) -> void:
 	surface_clock += delta
 	if surface_clock >= 0.10:
 		surface_clock = 0.0
-		ground_surface = "特技场 / 铺装" if Stunts.contains(bike.position) else world.surface_at(bike.position)
-	var loose_route: bool = ground_surface in ["林间土路", "草地 / 越野", Inland.QUARRY_SURFACE, North.CAPE_SURFACE, East.GRAVEL]
+		ground_surface = "特技场 / 铺装" if legacy_world and Stunts.contains(bike.position) else world.surface_at(bike.position)
+	var loose_route: bool = ground_surface in ["林间土路", "草地 / 越野", Inland.QUARRY_SURFACE, North.CAPE_SURFACE, East.GRAVEL, "砂石路肩", "海岸草坡"]
 	var front_loose: bool = loose_route if dynamics.front_contact.loose < 0 else dynamics.front_contact.loose == 1
 	var rear_loose: bool = loose_route if dynamics.rear_contact.loose < 0 else dynamics.rear_contact.loose == 1
 	var offroad := front_loose or rear_loose
@@ -720,7 +741,7 @@ func _physics_process(delta: float) -> void:
 	if out_of_bounds:
 		var interrupted := ride_event.active
 		_cancel_passenger()
-		if not interrupted and bike.position.x > 466.0:
+		if not interrupted and (not legacy_world or bike.position.x > 466.0):
 			var safe: Transform3D = world.mainland.road_recovery(bike.position, -bike.basis.z)
 			var direction := -safe.basis.z
 			_place_bike(safe.origin, atan2(-direction.x,-direction.z))
@@ -1128,6 +1149,9 @@ func reset_bike() -> void:
 	town.cancel()
 	_cancel_passenger()
 	_place_bike(SPAWN, spawn_yaw)
+	if not legacy_world:
+		_notify("罐头厂街 · M 开地图 · 找青色载客站 · Y 切换视角")
+		return
 	_notify("沿海岸往北 · 城区路口右转上桥去大陆" if ride_event.is_tour() else
 		"海岸出发 · A / F5 开始挑战 · Y 切换视角")
 
@@ -1188,6 +1212,8 @@ func _place_bike(at: Vector3, yaw: float) -> void:
 	navigation.refresh(at)
 
 func _sync_island_ground(x: float) -> void:
+	if not legacy_world:
+		return
 	# The bridge already supports the bike here and the island heightmap has
 	# ended. Exclude only its body from mainland chassis sweeps. After a long
 	# teleport GodotPhysics can otherwise report invalid heightmap normals.
@@ -1206,6 +1232,9 @@ func visit_city() -> void:
 		return
 	ride_event.cancel()
 	town.cancel()
+	if not legacy_world:
+		reset_bike()
+		return
 	_place_bike(Vector3(380,world.height_at(380,-140)+.12,-140), PI*.5)
 	_notify("海滨城区 · 中心十字路口向南进练习场")
 
@@ -1255,6 +1284,8 @@ func cycle_event(direction: int) -> void:
 		coast_tour.toggle(bike.position)
 
 func activate_event() -> void:
+	if ride_event.courses.is_empty():
+		return
 	if paused:
 		return
 	if not ride_event.active and rerun_offer.get("arrived", false) and rerun_offer.index == ride_event.selection:
@@ -1356,6 +1387,9 @@ func toggle_sound() -> void:
 	_sync_audio_state(_can_ride())
 
 func cycle_weather() -> void:
+	if not legacy_world:
+		_notify("F7 切换蒙特雷光照与天气")
+		return
 	weather_clock.cycle()
 	atlas.weather_label = weather_clock.label()
 	atlas.queue_redraw()
@@ -1377,7 +1411,17 @@ func set_cinema_style(id_or_index: Variant) -> bool:
 	return true
 
 func cycle_cinema_style(direction := 1) -> void:
+	if not legacy_world:
+		select_monterey_light(posmod(monterey_light_index + direction, CinemaGrade.MONTEREY_LOOKS.size()))
+		_notify(CinemaGrade.MONTEREY_NAMES[monterey_light_index])
+		return
 	set_cinema_style(posmod(cinema_grade.index + direction, CinemaGrade.NAMES.size()))
+
+func select_monterey_light(index: int) -> void:
+	monterey_light_index = index
+	cinema_grade.select(CinemaGrade.MONTEREY_LOOKS[index], _overlay_active)
+	weather.aurora_floor = 0.0
+	weather_clock.set_monterey_light(index)
 
 func cycle_fpv_mode() -> void:
 	fpv_mode = (fpv_mode + 1) % FPV_MODES.size()
@@ -1632,6 +1676,9 @@ func _fast_travel_to(target: Dictionary) -> void:
 		atlas.show_status("请先完成当前行程或挑战，再使用快速旅行")
 		return
 	var at: Vector3 = target.at
+	if not legacy_world and world.outside_world(at):
+		atlas.show_status("请选择蒙特雷街区边界内的道路")
+		return
 	var access: PackedVector3Array = target.get("access", PackedVector3Array())
 	var forward := Vector3.ZERO
 	if access.size() >= 2:
@@ -1653,9 +1700,9 @@ func _fast_travel_to(target: Dictionary) -> void:
 			forward = (points[mini(index + 1, points.size() - 1)] - points[maxi(index - 1, 0)]) \
 				.slide(Vector3.UP).normalized()
 			var heading := -bike.basis.z
-			if snap.one_way:
+			if snap.one_way and legacy_world:
 				heading = Vector3.UP.cross(at - points[index])
-			if forward.dot(heading) < 0.0:
+			if (legacy_world or not snap.one_way) and forward.dot(heading) < 0.0:
 				forward = -forward
 		if forward.is_zero_approx():
 			var recovery: Transform3D = world.mainland.road_recovery(at, -bike.basis.z)
@@ -1960,7 +2007,7 @@ func _stop_rumble() -> void:
 		Input.stop_joy_vibration(device_id)
 
 func _exit_tree() -> void:
-	cinema_grade.bind_sky(null)
+	cinema_grade.release()
 	_stop_rumble()
 
 func next_bike() -> void:

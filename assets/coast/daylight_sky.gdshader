@@ -5,6 +5,7 @@ uniform sampler2D storm_panorama : source_color, filter_linear_mipmap, repeat_en
 uniform float daylight = 1.0;
 uniform float twilight = 0.0;
 uniform float overcast = 0.0;
+uniform float monterey_clear_air : hint_range(0.0, 1.0) = 0.0;
 uniform vec3 sun_direction = vec3(-0.2, 0.5, 0.84);
 uniform float aurora_strength : hint_range(0.0, 1.5) = 0.0;
 uniform float aurora_boost : hint_range(0.0, 1.5) = 0.0;
@@ -100,6 +101,14 @@ void sky() {
 	vec3 sunset = mix(vec3(.66, .38, .21), vec3(1.12, .56, .22), sun_facing);
 	vec3 color = clouds * tint * mix(.24, .68, daylight);
 	color += (blue_hour * .08 + sunset * (.18 + sun_facing * .68) * near_horizon) * twilight;
+	if (monterey_clear_air > 0.0) {
+		// 保留 HDRI 云层亮度，在晴空叠加海岸地平线的散射渐变。
+		float depth = 1.0 - exp(-altitude * 5.5);
+		vec3 air = mix(vec3(.42, .65, .88), vec3(.075, .25, .60), depth);
+		float cloud_light = dot(clouds, vec3(.2126, .7152, .0722));
+		air *= 0.77 + clamp(cloud_light, 0.0, 1.7) * 0.19;
+		color = mix(color, air, monterey_clear_air * (1.0 - overcast) * smoothstep(0.0, .13, EYEDIR.y + .05));
+	}
 	if (daylight > .18 && overcast < .98 && altitude > .025) {
 		vec3 solar = LIGHT0_ENABLED ? LIGHT0_DIRECTION : sun_direction;
 		float facing = max(0.0, dot(EYEDIR, solar));

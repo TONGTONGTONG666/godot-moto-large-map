@@ -1,0 +1,74 @@
+{
+  "asphalt": {
+    "asset_id": "asphalt_02",
+    "license": "CC0 (Poly Haven)",
+    "files": {
+      "diff": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\asphalt\\asphalt_diff.jpg",
+      "nor": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\asphalt\\asphalt_nor.jpg",
+      "rough": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\asphalt\\asphalt_rough.jpg"
+    }
+  },
+  "brick": {
+    "asset_id": "red_brick_03",
+    "license": "CC0 (Poly Haven)",
+    "files": {
+      "diff": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\brick\\brick_diff.jpg",
+      "nor": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\brick\\brick_nor.jpg",
+      "rough": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\brick\\brick_rough.jpg"
+    }
+  },
+  "wood_siding": {
+    "asset_id": "wood_planks",
+    "license": "CC0 (Poly Haven)",
+    "files": {
+      "diff": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\wood_siding\\wood_siding_diff.jpg",
+      "nor": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\wood_siding\\wood_siding_nor.jpg",
+      "rough": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\wood_siding\\wood_siding_rough.jpg"
+    }
+  },
+  "concrete": {
+    "asset_id": "concrete_floor_worn_001",
+    "license": "CC0 (Poly Haven)",
+    "files": {
+      "diff": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\concrete\\concrete_diff.jpg",
+      "nor": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\concrete\\concrete_nor.jpg",
+      "rough": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\concrete\\concrete_rough.jpg"
+    }
+  },
+  "metal_roof": {
+    "asset_id": "corrugated_iron",
+    "license": "CC0 (Poly Haven)",
+    "files": {
+      "diff": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\metal_roof\\metal_roof_diff.jpg",
+      "nor": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\metal_roof\\metal_roof_nor.jpg",
+      "rough": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\metal_roof\\metal_roof_rough.jpg"
+    }
+  },
+  "stucco": {
+    "asset_id": "painted_plaster_wall",
+    "license": "CC0 (Poly Haven)",
+    "files": {
+      "diff": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\stucco\\stucco_diff.jpg",
+      "nor": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\stucco\\stucco_nor.jpg",
+      "rough": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\stucco\\stucco_rough.jpg"
+    }
+  },
+  "roof_tiles": {
+    "asset_id": "roof_slates_02",
+    "license": "CC0 (Poly Haven)",
+    "files": {
+      "diff": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\roof_tiles\\roof_tiles_diff.jpg",
+      "nor": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\roof_tiles\\roof_tiles_nor.jpg",
+      "rough": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\roof_tiles\\roof_tiles_rough.jpg"
+    }
+  },
+  "coastal_rock": {
+    "asset_id": "rock_face_03",
+    "license": "CC0 (Poly Haven)",
+    "files": {
+      "diff": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\coastal_rock\\coastal_rock_diff.jpg",
+      "nor": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\coastal_rock\\coastal_rock_nor.jpg",
+      "rough": "D:\\chatgpt_L\\godot-moto-large-map\\.runtime\\monterey\\textures\\coastal_rock\\coastal_rock_rough.jpg"
+    }
+  }
+}

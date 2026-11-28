@@ -61,6 +61,7 @@ var _career_rows: Array[TextParagraph] = []
 var bonus_lost := false
 var _panel_finish := StyleBoxFlat.new()
 var regional_map := false
+var _monterey_map := false
 var _map_roads: Array[Dictionary] = []
 var _island_outline := PackedVector2Array()
 var _atlas_island := PackedVector2Array()
@@ -192,6 +193,10 @@ func add_supply_actions(cycle_route: Callable) -> void:
 	add_child(supply_buttons)
 	supply_option = add_action("↑ / F9  换路线",cycle_route,supply_buttons)
 
+func set_monterey_map(routes: Array[Dictionary]) -> void:
+	_monterey_map = true
+	set_map(routes, PackedVector2Array(), PackedVector2Array(), PackedVector3Array(), [])
+
 func set_map(routes: Array[Dictionary], mainland: PackedVector2Array, east_outline: PackedVector2Array,
 		river: PackedVector3Array, salt_pans: Array[Rect2]) -> void:
 	_map_roads.clear()
@@ -224,6 +229,8 @@ func set_map(routes: Array[Dictionary], mainland: PackedVector2Array, east_outli
 			"dirt":route.dirt,"id":route.id})
 		_regional_paths.append({"points":map_line, "bounds":bounds.grow(1.0),
 			"style":2 if route.dirt else (0 if float(route.width) >= 10.0 else 1)})
+	if _monterey_map or routes.is_empty():
+		return
 	_island_outline.clear()
 	_atlas_island.clear()
 	var coast: PackedVector3Array = routes[0].points
@@ -279,6 +286,9 @@ func _process(delta: float) -> void:
 			event_action.text = "A / F5  "+town.action_text(site)
 		if passenger_job.get("interact", false):
 			event_action.text = "A / F5  载客互动"
+		if _monterey_map:
+			event_buttons.visible = not stopped and passenger_job.get("interact", false)
+			event_cycle.visible = false
 		if _hide_tour_panel():
 			event_buttons.hide()
 			tour_buttons.hide()
@@ -303,7 +313,7 @@ func _draw() -> void:
 	var white: Color=Color("#f2f3ef")
 	var accent: Color=Color("#e7b073")
 	panel(Rect2(24,24,370,78))
-	words(Vector2(43,48),"COAST RIDE  /  五城公路",13,muted)
+	words(Vector2(43,48),"MONTEREY RIDE  /  罐头厂街" if _monterey_map else "COAST RIDE  /  五城公路",13,muted)
 	var name_width := font.get_string_size(bike_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 22).x
 	var name_size := clampi(floori(22.0 * 228.0 / maxf(228.0, name_width)), 15, 22)
 	draw_string(font, Vector2(42,79), bike_name, HORIZONTAL_ALIGNMENT_LEFT, 229.0, name_size, white)
@@ -314,7 +324,7 @@ func _draw() -> void:
 		var notice_y := 337 if big_panel else 296
 		panel(Rect2(24,notice_y,530,34))
 		words(Vector2(42,notice_y+23),notice,15,white)
-	if not _hide_tour_panel():
+	if not _monterey_map and not _hide_tour_panel():
 		if ride_event != null and ride_event.is_tour():
 			_draw_tour(white, muted, accent)
 		else:
@@ -471,7 +481,7 @@ func _hide_tour_panel() -> bool:
 func _draw_map(w: float, white: Color, muted: Color, accent: Color) -> void:
 	if _map_roads.is_empty():
 		return
-	if regional_map and not ride_event.active:
+	if (regional_map or _monterey_map) and not ride_event.active:
 		_draw_regional_map(w, white, muted)
 		return
 	var tour_view: bool = ride_event != null and ride_event.is_tour()

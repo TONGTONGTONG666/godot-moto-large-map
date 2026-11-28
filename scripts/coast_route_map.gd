@@ -26,10 +26,10 @@ func build(routes: Array[Dictionary]) -> void:
 				continue
 			var other: int = _road_ids[junction.road]
 			var first := _nearest_sample(routes[index].points, junction.at)
-			var second := _nearest_sample(routes[other].points, junction.at)
+			var second := _nearest_sample(routes[other].points, junction.get("other_at", junction.at))
 			junction_samples[index][first] = -1
 			junction_samples[other][second] = -1
-			connections.append([index, first, other, second])
+			connections.append([index, first, other, second, junction.get("directed", false)])
 	for index: int in routes.size():
 		var route: Dictionary = routes[index]
 		_road_names.append(str(route.get("title", _road_title(route.id))))
@@ -39,18 +39,23 @@ func build(routes: Array[Dictionary]) -> void:
 		var road := PackedInt64Array()
 		var points: PackedVector3Array = route.points
 		for i: int in points.size():
-			if i % 4 == 0 or i == points.size()-1 or junction_samples[index].has(i):
+			if route.get("gis", false) or i % 4 == 0 or i == points.size()-1 or junction_samples[index].has(i):
 				var id := _graph.get_available_point_id()
 				_graph.add_point(id, points[i])
 				if not road.is_empty():
-					_segment(road[-1], id, index)
+					_segment(road[-1], id, index, route.get("oneway", false))
 				road.append(id)
 				if junction_samples[index].has(i):
 					junction_samples[index][i] = id
 		if road.size() > 2 and route.get("closed", false):
 			_segment(road[-1], road[0], index)
 	for pair: Array in connections:
-		_connect(junction_samples[pair[0]][pair[1]], junction_samples[pair[2]][pair[3]])
+		var first: int = junction_samples[pair[0]][pair[1]]
+		var second: int = junction_samples[pair[2]][pair[3]]
+		if pair[4]:
+			_graph.connect_points(first, second, false)
+		else:
+			_connect(first, second)
 
 func _build_divided_road(index: int, route: Dictionary, junction_samples: Dictionary) -> void:
 	var points: PackedVector3Array = route.points

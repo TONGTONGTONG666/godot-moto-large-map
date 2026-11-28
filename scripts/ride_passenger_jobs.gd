@@ -143,10 +143,13 @@ func station_preview(station_id: String) -> String:
 				return "%s · %s · %s" % [offer.destination.title, offer.features, weather_text]
 	return ""
 
-func setup(locations: Array[Dictionary], wallet: Economy, navigation: Navigation) -> void:
+var _allow_local_trips := false
+
+func setup(locations: Array[Dictionary], wallet: Economy, navigation: Navigation, allow_local_trips := false) -> void:
 	terminals = locations
 	_wallet = wallet
 	_nav = navigation
+	_allow_local_trips = allow_local_trips
 	if not terminals.is_empty():
 		_build_marker()
 
@@ -330,7 +333,7 @@ func _get_offer(source: Dictionary) -> Dictionary:
 	for attempt: int in range(terminals.size()-1):
 		var offset := 1+posmod(_wallet.trips_completed+attempt, terminals.size()-1)
 		var target := terminals[(departure+offset)%terminals.size()].duplicate()
-		if target.get("city_id") == source.get("city_id"):
+		if not _allow_local_trips and target.get("city_id") == source.get("city_id"):
 			continue
 		target.requires_stop = true
 		var pairing: Array[Dictionary] = [source, target]
