@@ -82,6 +82,10 @@ def create_material_library():
         "mat_window_warm": make_pbr_material("monterey_window_warm", (0.16, 0.20, 0.24), roughness=0.12, metallic=0.2,
                                              emission_color=(1.0, 0.76, 0.42), emission_strength=0.18),
         "mat_terrain_coast": make_pbr_material("monterey_coastal_rock", (0.36, 0.39, 0.31), roughness=0.92),
+        "mat_awning_navy": make_pbr_material("monterey_awning_navy", (0.11, 0.21, 0.34), roughness=0.88),
+        "mat_awning_burgundy": make_pbr_material("monterey_awning_burgundy", (0.44, 0.13, 0.14), roughness=0.88),
+        "mat_awning_forest": make_pbr_material("monterey_awning_forest", (0.13, 0.28, 0.20), roughness=0.88),
+        "mat_signboard": make_pbr_material("monterey_signboard", (0.86, 0.78, 0.62), roughness=0.58),
     }
 
 
@@ -152,6 +156,62 @@ def add_quad_prism(bm, uv_layer, p0: Vector, p1: Vector, p2: Vector, p3: Vector,
         add_box_uv_face(bm, [a3, a0, b0, b3], mat_idx, uv_layer, uv_scale)
     else:
         add_box_uv_face(bm, [b0, b1, b2, b3], mat_idx, uv_layer, uv_scale)
+
+
+def add_slanted_awning(bm, uv_layer, x0, y0, x1, y1, z_top, out_n: Vector,
+                       depth: float, drop: float, mat_idx: int):
+    """在商铺一楼橱窗上方生成斜坡布艺遮阳棚（加厚前垂帘，打破平直墙面）"""
+    p_top0 = Vector((x0, y0, z_top))
+    p_top1 = Vector((x1, y1, z_top))
+    p_out0 = p_top0 + out_n * depth + Vector((0.0, 0.0, -drop))
+    p_out1 = p_top1 + out_n * depth + Vector((0.0, 0.0, -drop))
+    p_val0 = p_out0 + Vector((0.0, 0.0, -0.22))
+    p_val1 = p_out1 + Vector((0.0, 0.0, -0.22))
+    p_back0 = p_top0 + Vector((0.0, 0.0, -drop))
+    p_back1 = p_top1 + Vector((0.0, 0.0, -drop))
+
+    vt0, vt1 = bm.verts.new(p_top0), bm.verts.new(p_top1)
+    vo0, vo1 = bm.verts.new(p_out0), bm.verts.new(p_out1)
+    vv0, vv1 = bm.verts.new(p_val0), bm.verts.new(p_val1)
+    vb0, vb1 = bm.verts.new(p_back0), bm.verts.new(p_back1)
+    # 顶斜面 + 前垂帘 + 两侧三角挡片 + 底面
+    add_box_uv_face(bm, [vt0, vt1, vo1, vo0], mat_idx, uv_layer, 0.6)
+    add_box_uv_face(bm, [vo0, vo1, vv1, vv0], mat_idx, uv_layer, 0.6)
+    add_box_uv_face(bm, [vt0, vo0, vb0], mat_idx, uv_layer, 0.6)
+    add_box_uv_face(bm, [vt1, vb1, vo1], mat_idx, uv_layer, 0.6)
+    add_box_uv_face(bm, [vb0, vo0, vo1, vb1], mat_idx, uv_layer, 0.6)
+
+
+def add_window_mullions(bm, uv_layer, g0: Vector, g1: Vector, g2: Vector, g3: Vector,
+                        out_n: Vector, mat_idx: int, vertical_div: int = 1, horizontal_div: int = 1):
+    """在窗户玻璃前方生成立体十字/多格窗棂，彻底消除平贴纯色色块感"""
+    right = g1 - g0
+    up = g3 - g0
+    w = right.length
+    h = up.length
+    if w < 0.5 or h < 0.5:
+        return
+    r_dir = right / w
+    u_dir = up / h
+    bar = 0.032
+    # 竖向窗棂
+    for vi in range(1, vertical_div + 1):
+        t = vi / (vertical_div + 1)
+        c = g0 + right * t
+        p0 = c - r_dir * bar
+        p1 = c + r_dir * bar
+        p2 = p1 + up
+        p3 = p0 + up
+        add_quad_prism(bm, uv_layer, p0, p1, p2, p3, out_n, 0.045, mat_idx, 1.0)
+    # 横向窗棂
+    for hi in range(1, horizontal_div + 1):
+        t = hi / (horizontal_div + 1)
+        c = g0 + up * t
+        p0 = c - u_dir * bar
+        p1 = p0 + right
+        p2 = p1 + u_dir * (bar * 2.0)
+        p3 = p0 + u_dir * (bar * 2.0)
+        add_quad_prism(bm, uv_layer, p0, p1, p2, p3, out_n, 0.045, mat_idx, 1.0)
 
 
 def build_single_building(bm, uv_layer, bld, mat_slots, is_near: bool):
@@ -233,6 +293,11 @@ def build_single_building(bm, uv_layer, bld, mat_slots, is_near: bool):
 
     n = len(pts_xy)
     b_hash = abs(hash(bld["id"]))
+    is_crossover = bld["id"] in ELEVATED_CROSSOVERS
+    awning_keys = ("mat_awning_navy", "mat_awning_burgundy", "mat_awning_forest")
+    awning_idx = mat_slots[awning_keys[b_hash % 3]]
+    sign_idx = mat_slots["mat_signboard"]
+
     for i in range(n):
         x0, y0 = pts_xy[i]
         x1, y1 = pts_xy[(i + 1) % n]
@@ -244,11 +309,33 @@ def build_single_building(bm, uv_layer, bld, mat_slots, is_near: bool):
         # CCW 多边形外法线为 (dir_y, -dir_x)
         out_n = Vector((dir_y, -dir_x, 0.0))
 
-        # 一楼商铺橱窗带（对临街/商业/罐头厂建筑尤其有真实街景辨识度）
-        if height >= 4.2 and edge_len >= 5.0:
+        # 建筑一二层腰线装饰带 + 墙面垂直壁柱（黄昏侧光立体阴影的关键！）
+        if not is_crossover and height >= 5.6 and edge_len >= 6.0:
+            belt_z0 = ground_z + 3.25
+            belt_z1 = belt_z0 + 0.24
+            if belt_z1 < top_z - 0.5:
+                bp0 = Vector((x0, y0, belt_z0))
+                bp1 = Vector((x1, y1, belt_z0))
+                bp2 = Vector((x1, y1, belt_z1))
+                bp3 = Vector((x0, y0, belt_z1))
+                add_quad_prism(bm, uv_layer, bp0, bp1, bp2, bp3, out_n, 0.16, concrete_idx, 0.5)
+            # 垂直壁柱（每 ~6.5m 一根）
+            pil_cnt = min(5, max(2, int(edge_len // 6.5) + 1))
+            for pi in range(pil_cnt):
+                frac = pi / max(1, pil_cnt - 1)
+                ps = 0.28 + frac * max(0.0, edge_len - 0.56)
+                pp0 = Vector((x0 + dir_x * (ps - 0.22), y0 + dir_y * (ps - 0.22), plinth_top))
+                pp1 = Vector((x0 + dir_x * (ps + 0.22), y0 + dir_y * (ps + 0.22), plinth_top))
+                pp2 = Vector((pp1.x, pp1.y, top_z - 0.18))
+                pp3 = Vector((pp0.x, pp0.y, top_z - 0.18))
+                add_quad_prism(bm, uv_layer, pp0, pp1, pp2, pp3, out_n, 0.14, wall_idx, 0.25)
+
+        # 一楼商铺橱窗带 + 彩色斜坡遮阳棚 + 门楣招牌板
+        if not is_crossover and height >= 4.2 and edge_len >= 5.0:
             bay_w = 3.2
             count = min(8, max(1, int((edge_len - 1.2) // bay_w)))
             margin = (edge_len - count * bay_w) * 0.5
+            has_awning = ((b_hash + i * 3) % 2 == 0) and (edge_len >= 6.5)
             for k in range(count):
                 s0 = margin + k * bay_w + 0.35
                 s1 = s0 + bay_w - 0.70
@@ -260,9 +347,13 @@ def build_single_building(bm, uv_layer, bld, mat_slots, is_near: bool):
                 p1 = Vector((x0 + dir_x * s1, y0 + dir_y * s1, wz0))
                 p2 = Vector((x0 + dir_x * s1, y0 + dir_y * s1, wz1))
                 p3 = Vector((x0 + dir_x * s0, y0 + dir_y * s0, wz1))
-                # 外框
+                # 外框 + 窗台石板
                 add_quad_prism(bm, uv_layer, p0, p1, p2, p3, out_n, 0.14, trim_idx, 0.6)
-                # 内嵌玻璃面（部分暖色灯光，夜景超有氛围）
+                sill0 = p0 + Vector((-dir_x * 0.08, -dir_y * 0.08, -0.09))
+                sill1 = p1 + Vector((dir_x * 0.08, dir_y * 0.08, -0.09))
+                add_quad_prism(bm, uv_layer, sill0, sill1, sill1 + Vector((0, 0, 0.11)), sill0 + Vector((0, 0, 0.11)),
+                               out_n, 0.24, concrete_idx, 0.6)
+                # 内嵌玻璃面 + 十字窗棂
                 inset = 0.12
                 g0 = p0 + Vector((dir_x * inset, dir_y * inset, inset)) + out_n * 0.15
                 g1 = p1 - Vector((dir_x * inset, dir_y * inset, -inset)) + out_n * 0.15
@@ -271,8 +362,18 @@ def build_single_building(bm, uv_layer, bld, mat_slots, is_near: bool):
                 use_warm = ((b_hash + i * 7 + k * 13) % 3 == 0)
                 add_box_uv_face(bm, [bm.verts.new(g0), bm.verts.new(g1), bm.verts.new(g2), bm.verts.new(g3)],
                                 win_warm_idx if use_warm else win_day_idx, uv_layer, 0.5)
+                add_window_mullions(bm, uv_layer, g0, g1, g2, g3, out_n, trim_idx, vertical_div=2, horizontal_div=1)
 
-        # 二层及以上立面窗户阵列
+                # 商铺彩色遮阳棚或复古门楣招牌
+                if has_awning and wz1 + 0.35 < top_z - 0.3:
+                    add_slanted_awning(bm, uv_layer, p3.x, p3.y, p2.x, p2.y, wz1 + 0.36, out_n, 0.92, 0.55, awning_idx)
+                elif (not has_awning) and k == count // 2 and wz1 + 0.62 < top_z - 0.25:
+                    sp0 = Vector((p3.x, p3.y, wz1 + 0.14))
+                    sp1 = Vector((p2.x, p2.y, wz1 + 0.14))
+                    add_quad_prism(bm, uv_layer, sp0, sp1, sp1 + Vector((0, 0, 0.44)), sp0 + Vector((0, 0, 0.44)),
+                                   out_n, 0.14, sign_idx, 0.5)
+
+        # 二层及以上立面窗户阵列（加外凸窗台板 + 窗楣 + 十字窗棂）
         for fl in range(1, min(floors, 5)):
             wz0 = ground_z + fl * 3.3 + 0.75
             wz1 = wz0 + 1.55
@@ -288,8 +389,12 @@ def build_single_building(bm, uv_layer, bld, mat_slots, is_near: bool):
                 p1 = Vector((x0 + dir_x * s1, y0 + dir_y * s1, wz0))
                 p2 = Vector((x0 + dir_x * s1, y0 + dir_y * s1, wz1))
                 p3 = Vector((x0 + dir_x * s0, y0 + dir_y * s0, wz1))
-                # 窗台/窗框
+                # 窗框 + 凸窗台 + 窗楣
                 add_quad_prism(bm, uv_layer, p0, p1, p2, p3, out_n, 0.12, trim_idx, 0.6)
+                sill0 = p0 + Vector((-dir_x * 0.08, -dir_y * 0.08, -0.09))
+                sill1 = p1 + Vector((dir_x * 0.08, dir_y * 0.08, -0.09))
+                add_quad_prism(bm, uv_layer, sill0, sill1, sill1 + Vector((0, 0, 0.10)), sill0 + Vector((0, 0, 0.10)),
+                               out_n, 0.22, concrete_idx, 0.6)
                 g0 = p0 + Vector((dir_x * 0.08, dir_y * 0.08, 0.08)) + out_n * 0.13
                 g1 = p1 - Vector((dir_x * 0.08, dir_y * 0.08, -0.08)) + out_n * 0.13
                 g2 = p2 - Vector((dir_x * 0.08, dir_y * 0.08, 0.08)) + out_n * 0.13
@@ -297,6 +402,7 @@ def build_single_building(bm, uv_layer, bld, mat_slots, is_near: bool):
                 use_warm = ((b_hash + fl * 17 + i * 5 + k * 11) % 4 == 0)
                 add_box_uv_face(bm, [bm.verts.new(g0), bm.verts.new(g1), bm.verts.new(g2), bm.verts.new(g3)],
                                 win_warm_idx if use_warm else win_day_idx, uv_layer, 0.5)
+                add_window_mullions(bm, uv_layer, g0, g1, g2, g3, out_n, trim_idx, vertical_div=1, horizontal_div=1)
 
     # 6. 老罐头厂地标加标志性双铁皮烟囱（Monterey Cannery Row 灵魂剪影！）
     if bld.get("is_landmark") and style == "cannery_brick":

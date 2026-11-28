@@ -22,6 +22,10 @@ enum Lamp { RED, YELLOW, GREEN }
 
 class Car:
 	var rig: Art.Vehicle
+	var id := 0
+	var body: Node3D
+	var length := 2.05
+	var width := .76
 	var lane: int
 	var s: float
 	var speed: float
@@ -31,6 +35,14 @@ class Car:
 	var reserved := false
 	var release_at := -1.0
 	var waiting := 0.0
+	var stopped := 0.0
+	var destination_lane := -1
+	var lane_change := 0.0
+	var route: Dictionary[int, int] = {}
+	var rider_limit := INF
+	var reaction := 1.12
+	var clearance := MIN_GAP
+	var passing := false
 
 class Walker:
 	var rig: Art.Person
@@ -72,6 +84,13 @@ var _pedestrian_queue: Dictionary[int, bool] = {}
 var _clock := 0.0
 var _refresh_in := 0.0
 var _last_rider := Vector3.INF
+var _gis := false
+var _next_id := 1
+var _rivals: Array[Car] = []
+var _lane_snapshot: Dictionary = {}
+var _exit_claims: Dictionary[int, Car] = {}
+var _yield_speed: Dictionary[int, float] = {}
+var _sweep := BoxShape3D.new()
 
 func configure(network: Dictionary, world: Node3D = null) -> void:
 	_clear_active()
@@ -79,6 +98,8 @@ func configure(network: Dictionary, world: Node3D = null) -> void:
 		fixture.root.free()
 	_junction_cache.clear()
 	_ground_height = Callable(world, &"height_at") if world != null else Callable()
+	_gis = bool(network.get("gis", false))
+	_sweep.size = Vector3(.76, .72, 2.05)
 	graph = Network.new(network)
 	# 路口标线和灯架随路网固定，在加载时生成，骑行时只切换显示和灯相。
 	for cell: Network.Cell in graph.cells.values():
@@ -89,6 +110,86 @@ func configure(network: Dictionary, world: Node3D = null) -> void:
 	_turn_conflicts.clear()
 	_clock = 0.0
 	_rng.seed = 80186
+
+func lane_snapshot() -> Dictionary:
+	return _lane_snapshot
+
+func register_rival(body: Node3D, lane: int, station: float, route: Dictionary[int, int]) -> Car:
+	var car := Car.new()
+	car.id = _next_id
+	_next_id += 1
+	car.body = body
+	car.lane = lane
+	car.s = station
+	car.route = route
+	car.turn = route.get(lane, -1)
+	car.pace = 1.0
+	_rivals.append(car)
+	_place_car(car)
+	return car
+
+func unregister_rival(car: Car, force := false) -> bool:
+	if not force and (car.in_turn or car.release_at >= 0.0 or car.destination_lane >= 0):
+		car.passing = false
+		return false
+	_release(car)
+	_rivals.erase(car)
+	return true
+
+func _snapshot_row(snapshot: Dictionary, car: Car, lane: int, station: float) -> void:
+	if not snapshot.has(lane):
+		snapshot[lane] = []
+	var row := {"id": car.id, "s": station, "rear": station - car.length * .5,
+		"front": station + car.length * .5, "speed": car.speed, "turn": car.turn,
+		"entering": not car.in_turn and car.release_at < 0.0,
+		"direction": graph.lanes[lane].path.direction(station)}
+	row.make_read_only()
+	snapshot[lane].append(row)
+
+func _publish_snapshot(actors: Array[Car]) -> void:
+	var snapshot := {}
+	for car: Car in actors:
+		if car.in_turn:
+			var turn := graph.turns[car.turn]
+			_snapshot_row(snapshot, car, car.lane, graph.lanes[car.lane].gate + car.s)
+			_snapshot_row(snapshot, car, turn.to_lane, graph.lanes[turn.to_lane].start - (turn.path.length - car.s))
+			continue
+		_snapshot_row(snapshot, car, car.lane, car.s)
+		if car.destination_lane >= 0:
+			_snapshot_row(snapshot, car, car.destination_lane,
+				graph.parallel_station(car.lane, car.destination_lane, car.s))
+	for rows: Array in snapshot.values():
+		rows.sort_custom(func(first: Dictionary, second: Dictionary) -> bool:
+			return first.s < second.s or (first.s == second.s and first.id < second.id))
+		rows.make_read_only()
+	snapshot.make_read_only()
+	_lane_snapshot = snapshot
+
+func _plan_formation() -> void:
+	_yield_speed.clear()
+	for car: Car in _cars:
+		if car.in_turn or car.reserved or _queued(car.lane, car.s, car.id):
+			continue
+		for neighbor: int in graph.lanes[car.lane].neighbors:
+			var alongside := graph.parallel_station(car.lane, neighbor, car.s)
+			for row: Dictionary in _lane_snapshot.get(neighbor, []):
+				var difference: float = alongside - row.s
+				if absf(difference) > car.length * .5 + (row.front - row.rear) * .5 + .9 \
+						or _queued(neighbor, row.s, row.id):
+					continue
+				if difference < -.20 or (absf(difference) <= .20 and car.id > row.id):
+					var limit := maxf(0.0, row.speed - 2.8)
+					_yield_speed[car.id] = minf(_yield_speed.get(car.id, INF), limit)
+
+func _queued(lane_id: int, station: float, id: int) -> bool:
+	var lane := graph.lanes[lane_id]
+	if lane.gate - station < 22.0 and (lane.last.stop or _lamp(lane.last.node, lane.last.axis) != Lamp.GREEN \
+			or _pedestrian_queue.has(lane.last.node) or _crossers.has(lane.last.node)):
+		return true
+	for row: Dictionary in _lane_snapshot.get(lane_id, []):
+		if row.id != id and row.s > station and row.rear - station < 8.0 and row.speed < 2.0:
+			return true
+	return false
 
 func set_night_level(level: float) -> void:
 	_art.set_night_level(level)
@@ -223,10 +324,17 @@ func step(delta: float, rider: Vector3, allowed: bool) -> void:
 			if not _occupancy.has(car.lane):
 				_occupancy[car.lane] = []
 			_occupancy[car.lane].append(car)
+	var actors: Array[Car] = _cars
+	if _gis:
+		# 每帧先冻结车辆状态，再按等待时长仲裁，最后统一提交车身位置。
+		actors = _cars.duplicate()
+		actors.append_array(_rivals)
+		_publish_snapshot(actors)
 	for person: Walker in _people:
 		_step_person(person, rider, delta)
 	# Older queues get the first opportunity to reserve a clear intersection.
-	_cars.sort_custom(func(a: Car, b: Car) -> bool: return a.waiting > b.waiting)
+	if not _gis:
+		_cars.sort_custom(func(a: Car, b: Car) -> bool: return a.waiting > b.waiting)
 	var camera := get_viewport().get_camera_3d()
 	for i in range(_cars.size() - 1, -1, -1):
 		var car := _cars[i]
@@ -236,9 +344,27 @@ func step(delta: float, rider: Vector3, allowed: bool) -> void:
 		var at := car.rig.body.global_position
 		var distance := Network.planar(at - rider).length_squared()
 		if distance >= TERMINAL_RECYCLE_DISTANCE ** 2 and not Art.in_near_view(camera, at, distance):
+			if _gis:
+				actors.erase(car)
 			_retire_car(i)
-	for car: Car in _cars:
-		_step_car(car, rider, delta)
+	if _gis:
+		actors.sort_custom(func(first: Car, second: Car) -> bool:
+			return first.waiting > second.waiting or (first.waiting == second.waiting and first.id < second.id))
+		_plan_formation()
+		var changes: Array[Car] = []
+		for car: Car in actors:
+			if car.destination_lane >= 0:
+				changes.append(car)
+		for car: Car in _rivals:
+			_plan_pass(car, changes)
+		var distances := PackedFloat32Array()
+		for car: Car in actors:
+			distances.append(_step_car(car, rider, delta))
+		for index in actors.size():
+			_place_car(actors[index], distances[index])
+	else:
+		for car: Car in _cars:
+			_step_car(car, rider, delta)
 	for index: int in _signals:
 		var phase := _live_phase(index)
 		var displayed := Vector3i(phase.x, phase.y, int(phase.z == 1 and not _reservations.has(index)))
@@ -246,53 +372,69 @@ func step(delta: float, rider: Vector3, allowed: bool) -> void:
 			_signals[index].show_phase(displayed.x, displayed.y, displayed.z == 1)
 			_last_phase[index] = displayed
 
-func _step_car(car: Car, rider: Vector3, delta: float) -> void:
+func _step_car(car: Car, rider: Vector3, delta: float) -> float:
 	var lane := graph.lanes[car.lane]
 	var path := graph.turns[car.turn].path if car.in_turn else lane.path
 	var position := path.sample(car.s)
 	var forward := Network.planar(path.direction(car.s)).normalized()
-	var half := car.rig.length * .5
-	var maximum := lane.speed * car.pace
+	var half := car.length * .5
+	var maximum := minf(lane.speed * car.pace, car.rider_limit)
 	var advance_cap := INF
 	var old_speed := car.speed
 
 	if car.in_turn:
 		var connection := graph.turns[car.turn]
 		maximum = minf(maximum, connection.speed)
-		if not _exit_has_room(connection, car, MIN_GAP):
+		if not _exit_has_room(connection, car, car.clearance):
 			advance_cap = maxf(0.0, path.length - car.s)
 			maximum = minf(maximum, _brake_for(advance_cap))
 	else:
-		for other: Car in _occupancy.get(car.lane, []):
-			if other == car or other.in_turn or other.lane != car.lane or other.s <= car.s:
-				continue
-			var gap := other.s - car.s - half - other.rig.length * .5
-			var clear := maxf(0.0, gap - MIN_GAP)
-			var desired := other.speed + (clear - car.speed * 1.12) * .62
-			if other.speed <= .25:
-				desired = _brake_for(clear)
-			maximum = minf(maximum, maxf(0.0, desired))
-			advance_cap = minf(advance_cap, clear)
+		if _gis:
+			var limit := _follow_snapshot(car, car.lane, car.s)
+			if car.destination_lane >= 0:
+				var other := _follow_snapshot(car, car.destination_lane,
+					graph.parallel_station(car.lane, car.destination_lane, car.s))
+				limit = Vector2(minf(limit.x, other.x), minf(limit.y, other.y))
+			maximum = minf(maximum, minf(limit.x, _yield_speed.get(car.id, INF)))
+			advance_cap = minf(advance_cap, limit.y)
+		else:
+			for other: Car in _occupancy.get(car.lane, []):
+				if other == car or other.in_turn or other.lane != car.lane or other.s <= car.s:
+					continue
+				var clear := maxf(0.0, other.s - car.s - half - other.length * .5 - MIN_GAP)
+				var desired := other.speed + (clear - car.speed * 1.12) * .62
+				if other.speed <= .25:
+					desired = _brake_for(clear)
+				maximum = minf(maximum, maxf(0.0, desired))
+				advance_cap = minf(advance_cap, clear)
 		if car.release_at >= 0.0 and car.s >= car.release_at:
 			_release(car)
-			car.turn = _choose_turn(car.lane)
+			car.turn = _next_turn(car)
+		if car.release_at >= 0.0 and graph.roads[lane.first.road].short_gis:
+			# 车尾刚清出上一个路口即交接预约，下一帧先处理本站停车线。
+			advance_cap = minf(advance_cap, car.release_at - car.s)
 		if car.turn >= 0 and car.release_at < 0.0:
 			var line := lane.gate - half - .36
 			var stop_distance := maxf(0.0, line - car.s)
 			var connection := graph.turns[car.turn]
 			var lamp := _lamp(connection.node, lane.last.axis)
 			var can_stop := stop_distance > car.speed ** 2 / (2.0 * 4.7)
+			if lane.last.stop and not graph.nodes[connection.node].signaled and car.stopped < .85:
+				car.stopped = car.stopped + delta if car.speed < .18 and stop_distance < .46 else 0.0
 			if car.reserved and car.s < line and (lamp == Lamp.RED or (lamp == Lamp.YELLOW and can_stop)):
 				_release(car)
 			if not car.reserved:
 				var entry_window := maxf(2.8, car.speed * .26)
 				if lamp == Lamp.YELLOW:
 					entry_window = maxf(entry_window, car.speed * car.speed / (2.0 * 4.7))
-				if stop_distance <= entry_window and advance_cap > .9 and _may_reserve(car, connection, lamp, stop_distance):
+				if stop_distance <= entry_window and advance_cap > .9 and car.destination_lane < 0 \
+						and _may_reserve(car, connection, lamp, stop_distance):
 					car.reserved = true
 					if not _reservations.has(connection.node):
 						_reservations[connection.node] = []
 					_reservations[connection.node].append(car)
+					if _gis:
+						_exit_claims[connection.to_lane] = car
 				if not car.reserved:
 					maximum = minf(maximum, _brake_for(stop_distance))
 					advance_cap = minf(advance_cap, stop_distance)
@@ -314,27 +456,47 @@ func _step_car(car: Car, rider: Vector3, delta: float) -> void:
 	if absf(rider_delta.y) < 2.5:
 		var ahead := rider_delta.dot(forward)
 		var sideways := absf(rider_delta.dot(forward.cross(Vector3.UP)))
-		if sideways < car.rig.width * .5 + .60 and ahead > -.30 and ahead < 69.0:
+		if sideways < car.width * .5 + .60 and ahead > -.30 and ahead < 69.0:
 			var clearance := maxf(0.0, ahead - half - 2.05)
 			maximum = minf(maximum, _brake_for(clearance))
 			advance_cap = minf(advance_cap, clearance)
 	car.speed = move_toward(car.speed, maximum, delta * (6.2 if maximum < car.speed else 2.15))
 	var travel := minf(car.speed * delta, advance_cap)
+	var next_blend := car.lane_change
+	if car.destination_lane >= 0:
+		next_blend = minf(1.0, car.lane_change + delta / 1.25)
+	# 原道跟车限制纵向距离。即使已经停稳，也可在本帧扫掠通过时单独横移。
+	if car.rig == null and _rival_clearance(car, travel, next_blend) < .999:
+		travel = 0.0
+		next_blend = car.lane_change
 	if travel < car.speed * delta:
 		car.speed = travel / maxf(delta, .001)
 	car.s += travel
+	if car.destination_lane >= 0:
+		car.lane_change = next_blend
+		if car.lane_change >= 1.0:
+			car.s = graph.parallel_station(car.lane, car.destination_lane, car.s)
+			car.lane = car.destination_lane
+			car.destination_lane = -1
+			car.lane_change = 0.0
+			car.turn = _next_turn(car)
 
 	if car.in_turn and car.s >= path.length:
 		var exit := graph.turns[car.turn].to_lane
-		car.s = graph.lanes[exit].start + (car.s - path.length)
+		var exit_lane := graph.lanes[exit]
+		car.s = exit_lane.start + (car.s - path.length)
 		car.lane = exit
 		car.in_turn = false
-		car.release_at = graph.lanes[exit].start + half + 1.0
+		car.release_at = exit_lane.start + half + (.05 if graph.roads[exit_lane.first.road].short_gis else 1.0)
 	elif not car.in_turn and car.reserved and car.release_at < 0.0 and car.s >= lane.gate:
 		car.s -= lane.gate
 		car.in_turn = true
 		car.waiting = 0.0
-	_place_car(car, travel)
+		car.stopped = 0.0
+	if not _gis:
+		_place_car(car, travel)
+	if car.rig == null:
+		return travel
 	var requested_speed := minf(maximum, advance_cap / maxf(delta, .001))
 	car.rig.update_brakes(old_speed, requested_speed, car.speed, delta)
 	var blink := fposmod(_clock, .84) < .43
@@ -342,23 +504,142 @@ func _step_car(car: Car, rider: Vector3, delta: float) -> void:
 	var signalling := blink and (car.in_turn or (car.release_at < 0.0 and lane.gate - car.s < maxf(16.0, car.speed * 1.4)))
 	car.rig.left.visible = signalling and side < 0
 	car.rig.right.visible = signalling and side > 0
+	return travel
+
+func _next_turn(car: Car) -> int:
+	return _choose_turn(car.lane) if car.rig != null else car.route.get(car.lane, -1)
+
+func _follow_snapshot(car: Car, lane: int, station: float) -> Vector2:
+	for row: Dictionary in _lane_snapshot.get(lane, []):
+		if row.id == car.id or row.s <= station:
+			continue
+		var clear := maxf(0.0, row.rear - station - car.length * .5 - car.clearance)
+		var target: float = row.speed + (clear - car.speed * car.reaction) * .62
+		return Vector2(maxf(0.0, target) if row.speed > .25 else _brake_for(clear), clear)
+	return Vector2(INF, INF)
+
+func _plan_pass(car: Car, changes: Array[Car]) -> void:
+	if not car.passing or car.in_turn or car.reserved or car.destination_lane >= 0 or car.release_at >= 0.0:
+		return
+	var lane := graph.lanes[car.lane]
+	if lane.gate - car.s < maxf(14.0, car.speed * 2.0):
+		return
+	var follow := _follow_snapshot(car, car.lane, car.s)
+	if follow.x >= minf(car.rider_limit, lane.speed * car.pace) - 1.0:
+		return
+	for neighbor: int in lane.neighbors:
+		if not car.route.has(neighbor):
+			continue
+		var station := graph.parallel_station(car.lane, neighbor, car.s)
+		var clear := true
+		for row: Dictionary in _lane_snapshot.get(neighbor, []):
+			var offset: float = row.s - station + (row.speed - car.speed) * 1.25
+			var padding: float = (row.front - row.rear + car.length) * .5 + car.clearance
+			if row.s > station and row.rear - station < maxf(25.0, car.speed * 2.6) \
+					and row.speed < minf(car.rider_limit, lane.speed * car.pace) - 2.0:
+				clear = false
+				break
+			if minf(row.s - station, offset) < padding + car.speed * .45 \
+					and maxf(row.s - station, offset) > -padding - row.speed * .65:
+				clear = false
+				break
+		for other: Car in changes:
+			if other != car and (other.destination_lane == neighbor or other.lane == neighbor) \
+					and other.body.global_position.distance_squared_to(car.body.global_position) < 14.0 ** 2:
+				clear = false
+		if not clear:
+			continue
+		car.destination_lane = neighbor
+		for sample in range(1, 6):
+			var part := float(sample) / 5.0
+			var along := car.s + minf(follow.y, maxf(3.5, car.speed * 1.25) * part)
+			var at := _change_position(car, along, part)
+			if _sweep_fraction(car, at, lane.path.direction(along), 3) < .999:
+				clear = false
+				break
+		if clear:
+			changes.append(car)
+			return
+		car.destination_lane = -1
+
+func _change_position(car: Car, station: float, part: float) -> Vector3:
+	var old := graph.lanes[car.lane].path
+	if car.destination_lane < 0:
+		return old.sample(station)
+	var next := graph.lanes[car.destination_lane].path
+	return old.sample(station).lerp(next.sample(next.map_distance(old, station)), smoothstep(0.0, 1.0, part))
+
+func _rival_clearance(car: Car, travel: float, next_blend: float) -> float:
+	if travel < .0001 and next_blend == car.lane_change:
+		return 1.0
+	var lane := graph.lanes[car.lane]
+	var next := car.s + travel
+	var path := lane.path
+	if car.in_turn:
+		var turn := graph.turns[car.turn]
+		path = turn.path
+		if next > path.length:
+			next = graph.lanes[turn.to_lane].start + next - path.length
+			path = graph.lanes[turn.to_lane].path
+	elif car.reserved and car.release_at < 0.0 and next >= lane.gate:
+		path = graph.turns[car.turn].path
+		next -= lane.gate
+	var at := path.sample(next)
+	if path == lane.path and car.destination_lane >= 0:
+		at = _change_position(car, next, next_blend)
+	return _sweep_fraction(car, at, path.direction(next), 3)
+
+func _sweep_fraction(car: Car, at: Vector3, forward: Vector3, mask := 1) -> float:
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = _sweep
+	query.collision_mask = mask
+	query.exclude = [(car.body as CollisionObject3D).get_rid()]
+	var origin := car.body.global_position
+	query.transform = Transform3D(Basis.looking_at(forward), origin + Vector3.UP * .68)
+	query.motion = at - origin
+	var space := get_world_3d().direct_space_state
+	var cast := space.cast_motion(query)
+	if cast.size() < 2 or cast[0] < .999:
+		return cast[0] if not cast.is_empty() else 0.0
+	query.transform.origin = at + Vector3.UP * .68
+	query.motion = Vector3.ZERO
+	return 1.0 if space.intersect_shape(query, 1).is_empty() else 0.0
 
 func _may_reserve(car: Car, turn: Network.Turn, lamp: Lamp, stop_distance: float) -> bool:
 	if lamp == Lamp.RED or (lamp == Lamp.YELLOW and stop_distance > car.speed ** 2 / (2.0 * 4.7) - .10):
 		return false
 	if _pedestrian_queue.has(turn.node) or _crossers.has(turn.node):
 		return false
-	if not _exit_has_room(turn, car, car.rig.length + MIN_GAP):
+	if graph.lanes[car.lane].last.stop and not graph.nodes[turn.node].signaled and car.stopped < .85:
+		return false
+	if _gis and graph.lanes[car.lane].last.stop and not graph.nodes[turn.node].signaled:
+		for arm: Network.Arm in graph.nodes[turn.node].arms:
+			if arm.stop:
+				continue
+			for index: int in arm.inbound:
+				var gate := graph.lanes[index].gate
+				for row: Dictionary in _lane_snapshot.get(index, []):
+					if row.speed > .5 and row.front <= gate + 1.0 \
+							and gate - row.front < maxf(5.0, row.speed * 2.0):
+						return false
+	if not _exit_has_room(turn, car, car.length + MIN_GAP):
 		return false
 	for other: Car in _reservations.get(turn.node, []):
 		if _paths_conflict(car.turn, other.turn):
 			return false
-	if turn.side < 0 and car.waiting < 5.0:
+	if turn.side < 0 and car.waiting < 5.0 and not graph.lanes[car.lane].last.stop:
 		var lane := graph.lanes[car.lane]
 		for arm: Network.Arm in graph.nodes[turn.node].arms:
 			if lane.last.outward.dot(arm.outward) > -.75:
 				continue
 			for index: int in arm.inbound:
+				if _gis:
+					for row: Dictionary in _lane_snapshot.get(index, []):
+						if row.turn >= 0 and row.entering and graph.turns[row.turn].side >= 0 \
+								and graph.lanes[index].gate - row.front < maxf(9.0, row.speed * 1.3) \
+								and _paths_conflict(car.turn, row.turn):
+							return false
+					continue
 				for other: Car in _occupancy.get(index, []):
 					if other.turn >= 0 and other.release_at < 0.0 and graph.turns[other.turn].side >= 0 \
 							and graph.lanes[index].gate - other.s < maxf(9.0, other.speed * 1.3) \
@@ -368,6 +649,13 @@ func _may_reserve(car: Car, turn: Network.Turn, lamp: Lamp, stop_distance: float
 
 func _exit_has_room(turn: Network.Turn, car: Car, clearance: float) -> bool:
 	var start := graph.lanes[turn.to_lane].start
+	if _gis:
+		if _exit_claims.get(turn.to_lane, car) != car:
+			return false
+		for row: Dictionary in _lane_snapshot.get(turn.to_lane, []):
+			if row.id != car.id and row.front > start and row.rear < start + car.length * .5 + clearance:
+				return false
+		return true
 	for other: Car in _occupancy.get(turn.to_lane, []):
 		if other != car and not other.in_turn and other.lane == turn.to_lane \
 				and other.s - other.rig.length * .5 < start + car.rig.length * .5 + clearance:
@@ -410,7 +698,12 @@ func _choose_turn(index: int) -> int:
 func _place_car(car: Car, travel := 0.0) -> void:
 	var lane := graph.lanes[car.lane]
 	var path := graph.turns[car.turn].path if car.in_turn else lane.path
-	var heading := path.direction(car.s, car.rig.length * .38)
+	var heading := path.direction(car.s, car.length * .38)
+	if car.rig == null:
+		var at := path.sample(car.s) if car.in_turn else _change_position(car, car.s, car.lane_change)
+		if not Network.planar(heading).is_zero_approx():
+			car.body.global_transform = Transform3D(Basis.looking_at(heading), at)
+		return
 	if not Network.planar(heading).is_zero_approx():
 		var pavement_lift := graph.roads[lane.first.road].surface
 		car.rig.body.global_transform = Art.on_pavement(path.sample(car.s), heading, _ground_height,
@@ -418,7 +711,7 @@ func _place_car(car: Car, travel := 0.0) -> void:
 		car.rig.roll_wheels(travel, heading, path.direction(car.s - car.rig.axles.x, .85))
 
 func _terminal_stop(lane: Network.Lane, car: Car) -> float:
-	return maxf(lane.start, lane.gate - car.rig.length * .5 - .28)
+	return maxf(lane.start, lane.gate - car.length * .5 - .28)
 
 func _brake_for(distance: float) -> float:
 	return sqrt(maxf(0.0, distance * 2.0 * 3.45))
@@ -534,7 +827,9 @@ func _live_phase(index: int) -> Vector3i:
 
 func _stream(rider: Vector3, first_scan: bool) -> void:
 	for i in range(_cars.size() - 1, -1, -1):
-		if not _near(_cars[i].rig.body.global_position, rider, CAR_RADIUS + 60.0, 62.0):
+		var car := _cars[i]
+		if not (_gis and (car.in_turn or car.release_at >= 0.0)) \
+				and not _near(car.rig.body.global_position, rider, CAR_RADIUS + 60.0, 62.0):
 			_retire_car(i)
 	for i in range(_people.size() - 1, -1, -1):
 		if not _near(_people[i].rig.body.global_position, rider, PEOPLE_RADIUS + 47.0, 30.0):
@@ -601,8 +896,19 @@ func _spawn_car(slot: Network.Spawn) -> bool:
 			return false
 		if other.rig.body.global_position.distance_squared_to(slot.at) < 3.0 ** 2:
 			return false
+		if _gis and other.lane in lane.neighbors and not other.in_turn \
+				and absf(graph.parallel_station(other.lane, slot.track, other.s) - slot.s) < 9.0:
+			return false
+	if _gis and (_exit_claims.has(slot.track) or _rivals.any(func(car: Car) -> bool:
+			return car.body.global_position.distance_squared_to(slot.at) < 12.0 ** 2)):
+		return false
 	var car := Car.new()
 	car.rig = _art.vehicle(self, _cars.size()) if _idle_cars.is_empty() else _idle_cars.pop_back()
+	car.id = _next_id
+	_next_id += 1
+	car.body = car.rig.body
+	car.length = car.rig.length
+	car.width = car.rig.width
 	car.lane = slot.track
 	car.s = slot.s
 	car.pace = _rng.randf_range(.79, .995)
@@ -669,6 +975,9 @@ func _near(at: Vector3, rider: Vector3, radius: float, elevation: float) -> bool
 func _release(car: Car) -> void:
 	if car.reserved:
 		var node := graph.turns[car.turn].node
+		var exit := graph.turns[car.turn].to_lane
+		if _exit_claims.get(exit) == car:
+			_exit_claims.erase(exit)
 		_reservations[node].erase(car)
 		if _reservations[node].is_empty():
 			_reservations.erase(node)
@@ -693,6 +1002,11 @@ func _retire_person(index: int) -> void:
 	_people.remove_at(index)
 
 func _clear_active() -> void:
+	for car: Car in _rivals:
+		_release(car)
+	_rivals.clear()
+	_exit_claims.clear()
+	_lane_snapshot = {}
 	for i in range(_cars.size() - 1, -1, -1):
 		_retire_car(i)
 	for i in range(_people.size() - 1, -1, -1):

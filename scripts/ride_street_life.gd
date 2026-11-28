@@ -56,11 +56,13 @@ func set_sound_enabled(enabled: bool) -> void:
 		_bike_horn.stop()
 		_car_horn.stop()
 
-func trigger_horn(bike_pos: Vector3, bike_forward: Vector3) -> Dictionary:
+func trigger_horn(bike_pos: Vector3, bike_forward: Vector3, allow_yield := true) -> Dictionary:
 	var response := {"yielded": 0, "reply_scheduled": false}
 	if _clock >= _horn_after:
 		_horn_after = _clock + .25
 		_play_horn(bike_pos, false)
+	if not allow_yield:
+		return response
 	var forward := bike_forward.slide(Vector3.UP).normalized()
 	var traffic := _town_traffic()
 	if traffic == null or forward.is_zero_approx():
@@ -96,6 +98,13 @@ func trigger_horn(bike_pos: Vector3, bike_forward: Vector3) -> Dictionary:
 		_reply_car = nearest
 		response.reply_scheduled = true
 	return response
+
+func cancel_traffic_yields() -> void:
+	for reaction: YieldingCar in _cars.values():
+		_restore_car(reaction)
+	_cars.clear()
+	_reply_at = INF
+	_reply_car = null
 
 func step(delta: float, bike_pos: Vector3, speed_kph: float, wheelie_deg: float,
 		rpm_ratio: float, drift_deg: float, night_level: float) -> Dictionary:

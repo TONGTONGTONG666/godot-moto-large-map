@@ -4,6 +4,8 @@ extends RefCounted
 const CELL_SIZE := 128.0
 const CROSSWALK_DEPTH := 2.4
 const ROAD_SAMPLE_SPACING := 9.0
+const LEGACY_MIN_ROAD := 8.0
+const GIS_MIN_ROAD := 6.0
 
 class Path:
 	var points := PackedVector3Array()
@@ -59,12 +61,17 @@ class Road:
 	var walks := Vector2i(-1, -1)
 	var first: Arm
 	var last: Arm
+	var centered_one_way := false
+	var short_gis := false
+	var label: String
 
 	func median_at(station: float) -> float:
 		var edge := minf(station, center.length - station)
 		return median_width * smoothstep(0.0, median_taper, edge) * .5
 
 	func edge_at(station: float, side: float) -> float:
+		if centered_one_way:
+			return paved_half_width
 		var count := lanes_forward if side > 0.0 else lanes_reverse
 		return count * lane_width + median_at(station)
 
@@ -76,6 +83,8 @@ class Road:
 
 class Arm:
 	var road: int
+	var source_node: String
+	var stop := false
 	var at_start: bool
 	var node: int
 	var outward: Vector3
@@ -108,6 +117,8 @@ class Lane:
 	var start: float
 	var gate: float
 	var turns: Array[int] = []
+	var neighbors: Array[int] = []
+	var forward: bool
 
 class Turn:
 	var path: Path
@@ -161,22 +172,78 @@ var crossings: Array[Crossing] = []
 var signs: Array[RoadSign] = []
 var cells: Dictionary[Vector2i, Cell] = {}
 var _node_ids: Dictionary[String, int] = {}
+var _seam_groups: Dictionary[String, String] = {}
+var _seam_links: Dictionary[Vector2i, bool] = {}
+var _seam_ids: Dictionary[String, int] = {}
+var mapped_stops := 0
 
 func _init(network: Dictionary) -> void:
+	for entry: Dictionary in network.get("segments", []):
+		if entry.get("seam", false):
+			_join_seam(entry)
 	for entry: Dictionary in network.get("junctions", []):
 		var index := _node(str(entry.get("id", "")), entry.get("at", Vector3.ZERO))
-		nodes[index].signaled = bool(entry.get("signal", false))
-		nodes[index].crossings = bool(entry.get("crossings", false))
+		nodes[index].signaled = nodes[index].signaled or bool(entry.get("signal", false))
+		nodes[index].crossings = nodes[index].crossings or bool(entry.get("crossings", false))
 	for entry: Dictionary in network.get("segments", []):
-		_add_road(entry)
+		if not entry.get("seam", false):
+			_add_road(entry)
 	for index in range(nodes.size()):
 		_layout_junction(index)
+	for at: Vector3 in network.get("stops", []):
+		_assign_stop(at)
 	for index in range(roads.size()):
 		_add_tracks(index)
 		_index_road(index)
 		_place_signs(roads[index])
 	for index in range(nodes.size()):
 		_connect_junction(index)
+
+func _join_seam(entry: Dictionary) -> void:
+	# 短缝并入路口。让转弯曲线跨缝，避免在放不下整车的几米路段排队。
+	var start := str(entry.from)
+	var end := str(entry.to)
+	for id: String in [start, end]:
+		if not _seam_ids.has(id):
+			_seam_ids[id] = _seam_ids.size()
+	var first := _seam_groups.get(start, start) as String
+	var last := _seam_groups.get(end, end) as String
+	for id: String in _seam_groups.keys():
+		if _seam_groups[id] == last:
+			_seam_groups[id] = first
+	_seam_groups[start] = first
+	_seam_groups[end] = first
+	if int(entry.lanes_forward) > 0:
+		_seam_links[Vector2i(_seam_ids[start], _seam_ids[end])] = true
+	if int(entry.lanes_reverse) > 0:
+		_seam_links[Vector2i(_seam_ids[end], _seam_ids[start])] = true
+
+func _assign_stop(at: Vector3) -> void:
+	var best := INF
+	var chosen: Arm
+	var junction: Junction
+	for node: Junction in nodes:
+		for arm: Arm in node.arms:
+			var road := roads[arm.road]
+			if (road.lanes_reverse if arm.at_start else road.lanes_forward) == 0 or node.arms.size() < 2:
+				continue
+			var end := road.center.sample(arm.station(road.center.length, 0.0))
+			var gate := road.center.sample(arm.station(road.center.length, arm.gate))
+			var axis := gate - end
+			var sample := end + axis * clampf((at - end).dot(axis) / maxf(axis.length_squared(), .01), 0.0, 1.0)
+			var distance := at.distance_squared_to(sample)
+			if distance < best:
+				best = distance
+				chosen = arm
+				junction = node
+	if chosen == null:
+		return
+	mapped_stops += 1
+	if at.distance_squared_to(junction.at) < 2.0 ** 2:
+		for arm: Arm in junction.arms:
+			arm.stop = true
+	else:
+		chosen.stop = true
 
 func cell_at(at: Vector3) -> Vector2i:
 	return Vector2i(floori(at.x / CELL_SIZE), floori(at.z / CELL_SIZE))
@@ -188,6 +255,7 @@ func _cell(at: Vector3) -> Cell:
 	return cells[key]
 
 func _node(id: String, at: Vector3) -> int:
+	id = _seam_groups.get(id, id)
 	if not _node_ids.has(id):
 		var node := Junction.new()
 		node.id = id
@@ -222,9 +290,12 @@ func _add_road(entry: Dictionary) -> void:
 
 	var road := Road.new()
 	road.id = str(entry.get("id", ""))
+	road.label = str(entry.get("label", ""))
 	road.center = Path.new(points)
-	if road.center.length < 8.0:
+	var gis := bool(entry.get("gis", false))
+	if road.center.length < (GIS_MIN_ROAD if gis else LEGACY_MIN_ROAD):
 		return
+	road.short_gis = gis and road.center.length < LEGACY_MIN_ROAD
 	var each_way := int(entry.get("lanes_each_way", 1))
 	road.lanes_forward = clampi(int(entry.get("lanes_forward", each_way)), 0, 4)
 	road.lanes_reverse = clampi(int(entry.get("lanes_reverse", each_way)), 0, 4)
@@ -233,6 +304,9 @@ func _add_road(entry: Dictionary) -> void:
 	road.median_taper = maxf(1.0, float(entry.get("median_taper_m", 30.0)))
 	var inferred_width := 2.0 * maxf(road.lanes_forward, road.lanes_reverse) * road.lane_width + road.median_width
 	road.paved_half_width = float(entry.get("width", inferred_width)) * .5
+	road.centered_one_way = gis and min(road.lanes_forward, road.lanes_reverse) == 0
+	if road.centered_one_way:
+		road.lane_width = minf(road.lane_width, road.paved_half_width * 2.0 / maxi(road.lanes_forward, road.lanes_reverse))
 	road.surface = float(entry.get("surface_offset", .055))
 	road.sidewalk_height = float(entry.get("sidewalk_offset", .085))
 	road.speed = maxf(10.0, float(entry.get("speed_kph", 40.0))) / 3.6
@@ -259,6 +333,7 @@ func _make_arm(road_index: int, id: String, at_start: bool) -> Arm:
 	var at := road.center.points[0] if at_start else road.center.points[-1]
 	var arm := Arm.new()
 	arm.road = road_index
+	arm.source_node = id
 	arm.at_start = at_start
 	arm.node = _node(id, at)
 	var ahead := minf(6.0, road.center.length * .20)
@@ -282,6 +357,9 @@ func _layout_junction(index: int) -> void:
 		arm.gate = minf(arm.zebra + CROSSWALK_DEPTH * .5 + .85, road.center.length * .28)
 		if node.arms.size() == 1:
 			arm.gate = .6
+		if road.short_gis:
+			# 短路段的停车空间留给整车，勿由两端路口截走。
+			arm.gate = .12
 		arm.axis = 0 if absf(axis.dot(arm.outward)) > .72 else 1
 	if node.signaled or node.crossings:
 		_cell(node.at).signals.append(index)
@@ -295,9 +373,12 @@ func _add_tracks(index: int) -> void:
 		for number in range(count):
 			var lane := Lane.new()
 			var offset := road.lane_width * (float(number) + .5)
+			if road.centered_one_way:
+				offset -= road.lane_width * count * .5
 			lane.path = _offset_path(road, offset, road.surface, forward, not forward)
 			lane.first = first
 			lane.last = last
+			lane.forward = forward
 			lane.number = number
 			lane.speed = road.speed
 			lane.urban = road.sidewalk_width > 0.0
@@ -305,8 +386,12 @@ func _add_tracks(index: int) -> void:
 			lane.gate = _lane_station(lane.path, road.center, road.center.length - last.gate, forward)
 			first.outbound.append(lanes.size())
 			last.inbound.append(lanes.size())
-			var margin := minf(19.0, (lane.gate - lane.start) * .28)
-			_add_spawns(lane.path, lanes.size(), lane.start + margin, lane.gate - margin, 21.0 if lane.urban else 35.0, true)
+			if number > 0:
+				lane.neighbors.append(lanes.size() - 1)
+				lanes[-1].neighbors.append(lanes.size())
+			if not road.short_gis:
+				var margin := minf(19.0, (lane.gate - lane.start) * .28)
+				_add_spawns(lane.path, lanes.size(), lane.start + margin, lane.gate - margin, 21.0 if lane.urban else 35.0, true)
 			lanes.append(lane)
 
 	if road.sidewalk_width <= 0.0:
@@ -342,6 +427,9 @@ func _lane_station(path: Path, center: Path, travel: float, forward: bool) -> fl
 	var mirrored := center.points.size() - 1 - i
 	return lerpf(path.meters[mirrored], path.meters[mirrored - 1], center.fraction(station, i))
 
+func parallel_station(from: int, to: int, at: float) -> float:
+	return lanes[to].path.map_distance(lanes[from].path, at)
+
 func _add_spawns(path: Path, track: int, first: float, last: float, spacing: float, vehicle: bool) -> void:
 	if first > last:
 		return
@@ -367,6 +455,9 @@ func _connect_junction(index: int) -> void:
 			var fallback: Array[int] = []
 			for exit_arm: Arm in junction.arms:
 				if arm == exit_arm or exit_arm.outbound.is_empty():
+					continue
+				if arm.source_node != exit_arm.source_node and not _seam_links.has(Vector2i(
+						_seam_ids.get(arm.source_node, -1), _seam_ids.get(exit_arm.source_node, -1))):
 					continue
 				var forward := -arm.outward
 				var dot := forward.dot(exit_arm.outward)

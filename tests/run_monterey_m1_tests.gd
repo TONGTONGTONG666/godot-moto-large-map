@@ -116,9 +116,14 @@ func _window_run() -> void:
 		var image := root.get_texture().get_image()
 		_check(image.get_size() == Vector2i(1280, 800) and image.save_png(SHOT_DIRECTORY.path_join(FILE_NAMES[preset])) == OK,
 			"保存 1280×800 " + FILE_NAMES[preset])
-		_check(_demo.world._probes.size() == 3 and _demo.world._probes.all(func(probe: ReflectionProbe) -> bool:
-			return probe.box_projection and probe.intensity > 0.0 and probe.update_mode == ReflectionProbe.UPDATE_ONCE),
-			"盒投影反射探针已刷新 " + CLOCK_LABELS[preset])
+		if _demo.world.local_probes_enabled():
+			_check(_demo.world._probes.size() == 3 and _demo.world._probes.all(func(probe: ReflectionProbe) -> bool:
+				return probe.box_projection and probe.intensity > 0.0 and probe.update_mode == ReflectionProbe.UPDATE_ONCE),
+				"盒投影反射探针已刷新 " + CLOCK_LABELS[preset])
+		else:
+			var environment := _demo.weather_clock._environment
+			_check(_demo.world._probes.is_empty() and environment.sky != null \
+				and environment.ssr_enabled == (preset == 2), "天空反射与湿夜 SSR " + CLOCK_LABELS[preset])
 		_demo.hud.show()
 		# 从断口前起步，五秒内跨过两段真实道路之间的补缝。
 		var start: Transform3D = _demo.world.road_recovery(Vector3(6.6, 0.0, 13.2), RIDE_HEADING)

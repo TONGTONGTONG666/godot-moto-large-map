@@ -84,6 +84,8 @@ func _ready() -> void:
 	if DisplayServer.get_name() != "headless":
 		_build_street_lights()
 		_build_shore_detail()
+		_build_street_trees.call_deferred()
+	if local_probes_enabled():
 		var center := Vector3(106.29, height_at(106.29, 154.71), 154.71)
 		for station: Vector3 in [spawn_position, center, terminals[1].at]:
 			var probe := ReflectionProbe.new()
@@ -96,6 +98,10 @@ func _ready() -> void:
 			add_child(probe)
 			_probes.append(probe)
 	update_streaming(spawn_position)
+
+func local_probes_enabled() -> bool:
+	# 4.7.2 的 Forward+ 反射图集退出时遗留纹理。默认使用天空反射和既有湿夜 SSR。
+	return DisplayServer.get_name() != "headless" and OS.get_cmdline_user_args().has("--monterey-local-probes")
 
 func _json(id: String) -> Dictionary:
 	var text := FileAccess.get_file_as_string("res://assets/monterey/data/%s.json" % id)
@@ -110,6 +116,7 @@ func _key(at: Vector3) -> Vector2i:
 func _build_roads(data: Dictionary) -> void:
 	road_controls = data.signals
 	intersections = data.intersections
+	var stops: Array[Vector3] = []
 	var vertices: Dictionary = {}
 	var endpoints: Array[Dictionary] = []
 	var network_nodes: Dictionary = {}
@@ -117,6 +124,9 @@ func _build_roads(data: Dictionary) -> void:
 		var at := _point(junction.pos)
 		network_nodes[_junction_key(at)] = {"id": junction.id, "at": at, "signal": false, "crossings": false}
 	for control: Dictionary in road_controls:
+		if control.kind == "stop":
+			stops.append(_point(control.pos))
+			continue
 		if control.kind not in ["traffic_signals", "crossing"]:
 			continue
 		var at := _point(control.pos)
@@ -164,6 +174,7 @@ func _build_roads(data: Dictionary) -> void:
 			var lane_count := maxi(1, int(source.lanes))
 			var per_side := lane_count if road.oneway else maxi(1, lane_count / 2)
 			segments.append({"id": "%s/%d" % [road.id, anchor], "points": path, "width": road.width,
+				"gis": true, "label": road.name,
 				"from": _network_node(network_nodes, path[0]), "to": _network_node(network_nodes, path[-1]),
 				"lanes_forward": per_side, "lanes_reverse": 0 if road.oneway else per_side,
 				"lane_width": clampf(road.width / float(per_side * (1 if road.oneway else 2)), 2.4, 3.65),
@@ -178,7 +189,7 @@ func _build_roads(data: Dictionary) -> void:
 					a[0].joins.append({"road": b[0].id, "at": a[1]})
 	_join_compiled_seams(endpoints)
 	add_child(town_traffic)
-	town_traffic.start({"segments": segments, "junctions": network_nodes.values()}, self)
+	town_traffic.start({"segments": segments, "junctions": network_nodes.values(), "stops": stops, "gis": true}, self)
 
 func _join_compiled_seams(endpoints: Array[Dictionary]) -> void:
 	# GIS 过滤后，同名街道有不足五米的断口。仅补齐相向端点。
@@ -206,7 +217,7 @@ func _join_compiled_seams(endpoints: Array[Dictionary]) -> void:
 				finish.road.joins.append({"road": start.road.id, "at": end, "other_at": at, "directed": true})
 			if forward or reverse:
 				segments.append({"id": "monterey_seam_%d_%d" % [first, second], "points": PackedVector3Array([at, end]),
-					"width": width, "from": start.node, "to": finish.node,
+					"width": width, "from": start.node, "to": finish.node, "seam": true,
 					"lanes_forward": int(forward), "lanes_reverse": int(reverse),
 					"lane_width": width * 0.5, "surface_offset": 0.02, "speed_kph": minf(start.speed, finish.speed)})
 
@@ -382,6 +393,13 @@ func _prepare_materials() -> void:
 	var glass := _window.duplicate() as StandardMaterial3D
 	glass.emission_enabled = false
 	_materials["monterey_window_glass"] = glass
+	var finishes := {"awning_navy": "#293e56", "awning_burgundy": "#65343b",
+		"awning_forest": "#334c3d", "signboard": "#73513c"}
+	for key: String in finishes:
+		var finish := StandardMaterial3D.new()
+		finish.albedo_color = Color(finishes[key])
+		finish.roughness = 0.87
+		_materials["monterey_" + key] = finish
 
 func _load_meshes(path: String, base: bool) -> void:
 	var scene := (load(path) as PackedScene).instantiate()
@@ -561,6 +579,42 @@ func _build_shore_detail() -> void:
 			if planted.size() >= 24:
 				return
 
+func _build_street_trees() -> void:
+	var scene := preload("res://assets/environment/island_tree_ride.scn")
+	var planted: Array[Vector3] = []
+	var space := get_world_3d().direct_space_state
+	for route: Dictionary in routes:
+		if route.name != "Cannery Row":
+			continue
+		var points: PackedVector3Array = route.points
+		for index in range(2, points.size() - 2, 3):
+			var center := points[index]
+			var tangent := (points[index + 1] - points[index - 1]).slide(Vector3.UP).normalized()
+			for side: float in [-1.0, 1.0]:
+				var edge := tangent.cross(Vector3.UP) * side
+				var at: Vector3 = center + edge * (route.width * 0.5 + 3.25)
+				at.y = _height_grid(at.x, at.z)
+				if at.distance_squared_to(spawn_position) > 310.0 ** 2 or at.y < 2.0 or _road_sample(at).w < 2.6:
+					continue
+				if planted.any(func(prior: Vector3) -> bool: return prior.distance_squared_to(at) < 21.0 ** 2) \
+						or terminals.any(func(station: Dictionary) -> bool: return at.distance_squared_to(station.at) < 9.0 ** 2):
+					continue
+				# 从人行道向外扫过树干位置，避免把树种进外墙或商铺入口。
+				var query := PhysicsRayQueryParameters3D.create(center + edge * route.width * .5 + Vector3.UP * 1.3,
+					at + edge * 1.2 + Vector3.UP * 1.3, 1)
+				var hit := space.intersect_ray(query)
+				if not hit.is_empty() and hit.collider.is_in_group("large_building"):
+					continue
+				var tree := scene.instantiate() as Node3D
+				tree.position = at
+				tree.scale = Vector3.ONE * 0.53
+				tree.rotation.y = index * 1.67
+				tree.add_to_group("monterey_street_tree")
+				add_child(tree)
+				planted.append(at)
+				if planted.size() >= 10:
+					return
+
 func _update_lamps(at: Vector3) -> void:
 	if _lamps.is_empty():
 		return
@@ -595,12 +649,12 @@ func refresh_reflections() -> void:
 		# 先让新天空进入辐照缓存，再逐个更新探针。
 		for frame in 12:
 			await RenderingServer.frame_post_draw
-		if revision != _probe_revision:
+		if revision != _probe_revision or not is_instance_valid(probe):
 			return
 		probe.update_mode = ReflectionProbe.UPDATE_ALWAYS
 		for frame in 7:
 			await RenderingServer.frame_post_draw
-		if revision != _probe_revision:
+		if revision != _probe_revision or not is_instance_valid(probe):
 			return
 		probe.update_mode = ReflectionProbe.UPDATE_ONCE
 		probe.intensity = 0.76

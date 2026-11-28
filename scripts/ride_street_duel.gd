@@ -1,6 +1,7 @@
 extends Node3D
 
 const RoadPath := preload("res://scripts/regional_traffic_network.gd").Path
+const Traffic := preload("res://scripts/regional_traffic.gd")
 const CHALLENGE_RANGE := 34.0
 const MIN_DISTANCE := 1200.0
 const MAX_DISTANCE := 2000.0
@@ -51,6 +52,7 @@ class Rider:
 	var direction := 1.0
 	var speed := 0.0
 	var across := 0.0
+	var actor: Traffic.Car
 
 class Race:
 	var rival: Rider
@@ -85,12 +87,18 @@ var _suit: StandardMaterial3D
 var _headlamp: StandardMaterial3D
 var _flash: StandardMaterial3D
 var _taillamp: StandardMaterial3D
+var _traffic: Traffic
+var _circuit: Road
+var _circuit_lanes: Array[int] = []
+var _circuit_turns: Dictionary[int, int] = {}
+var _circuit_starts := PackedFloat32Array()
 
 func setup(world: Node3D) -> void:
 	cancel()
 	if _signal != null:
 		_signal.stop()
 	for rider: Rider in _riders:
+		_detach_actor(rider, true)
 		rider.node.free()
 	_riders.clear()
 	_cells.clear()
@@ -100,9 +108,18 @@ func setup(world: Node3D) -> void:
 	_nearby_distance = INF
 	_refresh_left = 0.0
 	_round = 0
+	_traffic = null
+	_circuit = null
+	_circuit_lanes.clear()
+	_circuit_turns.clear()
+	_circuit_starts.clear()
 	if world == null:
 		return
-	_index_roads(world.get("routes"))
+	if world.get("is_monterey") == true:
+		_traffic = world.town_traffic.regional
+		_build_circuit()
+	else:
+		_index_roads(world.get("routes"))
 	_round_mesh.height = 1.0
 	_round_mesh.radial_segments = 12
 	_round_mesh.rings = 0
@@ -132,14 +149,21 @@ func step(delta: float, bike_pos: Vector3, bike_forward: Vector3, speed_kph: flo
 		if _race != null:
 			cancel("已退出街头对决")
 		for rider: Rider in _riders:
-			rider.node.hide()
+			if _detach_actor(rider):
+				rider.node.hide()
+			else:
+				_drive_circuit(rider, delta)
 		_refresh_left = 0.0
 		_update_nearby(bike_pos)
 		return get_status()
 	var local_bike := _world.to_local(bike_pos)
 	_refresh_left -= delta
 	if _refresh_left <= 0.0:
-		_stream(local_bike, _world.global_basis.inverse() * bike_forward)
+		var forward := _world.global_basis.inverse() * bike_forward
+		if _traffic == null:
+			_stream(local_bike, forward)
+		else:
+			_stream_circuit(local_bike, forward)
 		_refresh_left = .32
 	var rival_before := _race.opponent if _race != null else 0.0
 	for rider: Rider in _riders:
@@ -164,7 +188,9 @@ func trigger_horn_challenge(bike_pos: Vector3, bike_forward: Vector3) -> Diction
 	var start := projection.x
 	var heading := _world.global_basis.inverse() * bike_forward
 	var alignment := road.tangent(start).dot(heading)
-	var direction := signf(alignment) if absf(alignment) > .2 else rival.direction
+	if _traffic != null and (alignment < .45 or projection.y > 8.0 ** 2):
+		return response
+	var direction := 1.0 if _traffic != null else (signf(alignment) if absf(alignment) > .2 else rival.direction)
 	var available := clampf(road.path.length - 6.0, MIN_DISTANCE, MAX_DISTANCE)
 	if not road.closed:
 		available = road.path.length - start if direction > 0.0 else start
@@ -183,7 +209,8 @@ func trigger_horn_challenge(bike_pos: Vector3, bike_forward: Vector3) -> Diction
 	if road.closed:
 		var half := road.path.length * .5
 		_race.opponent = fposmod(_race.opponent + half, road.path.length) - half
-	_race.length = minf(available, MIN_DISTANCE + posmod(_round * 197 + int(rival.phase * 109.0), 801))
+	_race.length = road.path.length if _traffic != null else \
+		minf(available, MIN_DISTANCE + posmod(_round * 197 + int(rival.phase * 109.0), 801))
 	rival.direction = direction
 	_place_gate(road, start + direction * _race.length, direction)
 	_set_notice("%s 闪灯应战！沿公路冲刺 %d 米" % [rival.nickname, roundi(_race.length)])
@@ -216,6 +243,7 @@ func get_status() -> Dictionary:
 		"remaining_m": maxf(0.0, _race.length - _race.player) if active else 0.0,
 		"lead_m": _race.player - _race.opponent if active else _result.get("lead_m", 0.0),
 		"reward_usd": _result.get("reward_usd", 0),
+		"race_id": _result.get("race_id", 0),
 		"finished": not _result.is_empty(),
 		"won": _result.get("won", false),
 		"notice": _notice,
@@ -282,6 +310,170 @@ func _project_window(road: Road, point: Vector3, center: float, radius: float) -
 				best = Vector2(projection.x + offset, projection.y)
 	return best
 
+func _build_circuit() -> void:
+	var graph := _traffic.graph
+	var legal := PackedByteArray()
+	var valid_turns := PackedByteArray()
+	var passing_turns := PackedByteArray()
+	var origin: Vector3 = _world.spawn_position
+	var bounds: Rect2 = _world.bounds.grow(-18.0)
+	legal.resize(graph.lanes.size())
+	valid_turns.resize(graph.turns.size())
+	passing_turns.resize(graph.turns.size())
+	for index in graph.lanes.size():
+		var lane := graph.lanes[index]
+		# 短连接段连续经过两个路口，留给低速社会车流。
+		legal[index] = int(not graph.roads[lane.first.road].short_gis and Array(lane.path.points).all(func(at: Vector3) -> bool:
+			return bounds.has_point(Vector2(at.x, at.z))))
+	for index in graph.turns.size():
+		var turn := graph.turns[index]
+		valid_turns[index] = int(legal[turn.from_lane] and legal[turn.to_lane] and Array(turn.path.points).all(
+			func(at: Vector3) -> bool: return _world.surface_at(at) == "铺装路面"))
+	for index in graph.turns.size():
+		var turn := graph.turns[index]
+		var lane := graph.lanes[turn.from_lane]
+		if valid_turns[index] and lane.gate - lane.start >= 48.0:
+			passing_turns[index] = int(_parallel_turn(turn.from_lane, turn.to_lane, valid_turns) >= 0)
+	var best := INF
+	for index in graph.lanes.size():
+		var lane := graph.lanes[index]
+		if not legal[index] or graph.roads[lane.first.road].label != "Cannery Row":
+			continue
+		for first: int in lane.turns:
+			if not valid_turns[first]:
+				continue
+			var cycle := _return_to_lane(first, index, valid_turns, passing_turns)
+			if cycle.size() < 4:
+				continue
+			var length := 0.0
+			var passing_length := 0.0
+			var visited := {}
+			for edge: int in cycle:
+				var turn := graph.turns[edge]
+				var entry := graph.lanes[turn.from_lane]
+				visited[turn.from_lane] = true
+				length += entry.gate - entry.start + turn.path.length
+				if passing_turns[edge]:
+					passing_length += entry.gate - entry.start
+			if length < 330.0 or length > 2100.0 or visited.size() != cycle.size():
+				continue
+			var score := lane.path.sample((lane.start + lane.gate) * .5).distance_to(origin) \
+				+ absf(length - 680.0) * .2 - minf(passing_length, 200.0) * .42
+			if score < best:
+				best = score
+				_circuit_lanes.clear()
+				_circuit_turns.clear()
+				for edge: int in cycle:
+					var from := graph.turns[edge].from_lane
+					_circuit_lanes.append(from)
+					_circuit_turns[from] = edge
+	if _circuit_lanes.is_empty():
+		return
+	var points := PackedVector3Array()
+	var station := 0.0
+	for index: int in _circuit_lanes:
+		var lane := graph.lanes[index]
+		var turn := graph.turns[_circuit_turns[index]]
+		_circuit_starts.append(station)
+		_append_track(points, lane.path, lane.start, lane.gate)
+		_append_track(points, turn.path, 0.0, turn.path.length)
+		station = RoadPath.new(points).length
+		for neighbor: int in lane.neighbors:
+			for edge: int in graph.lanes[neighbor].turns:
+				if valid_turns[edge] and graph.turns[edge].to_lane == turn.to_lane:
+					_circuit_turns[neighbor] = edge
+	_circuit = Road.new()
+	_circuit.path = RoadPath.new(points)
+	_circuit.closed = true
+	_circuit.width = 10.0
+	_circuit.lane_width = 0.0
+
+func _parallel_turn(from: int, to: int, legal: PackedByteArray) -> int:
+	var graph := _traffic.graph
+	for neighbor: int in graph.lanes[from].neighbors:
+		for edge: int in graph.lanes[neighbor].turns:
+			if legal[edge] and graph.turns[edge].to_lane == to:
+				return edge
+	return -1
+
+func _return_to_lane(first: int, target: int, legal: PackedByteArray, passing: PackedByteArray) -> Array[int]:
+	var graph := _traffic.graph
+	var start := Vector2i(graph.turns[first].to_lane, passing[first])
+	var finish := Vector2i(target, 1)
+	var queue: Array[Vector2i] = [start]
+	var prior: Dictionary[Vector2i, Vector3i] = {start: Vector3i(-1, -1, first)}
+	var cursor := 0
+	while cursor < queue.size() and not prior.has(finish):
+		var state := queue[cursor]
+		cursor += 1
+		for edge: int in graph.lanes[state.x].turns:
+			var turn := graph.turns[edge]
+			var next := Vector2i(turn.to_lane, maxi(state.y, passing[edge]))
+			if not legal[edge] or prior.has(next) or (next.x == target and next != finish):
+				continue
+			prior[next] = Vector3i(state.x, state.y, edge)
+			queue.append(next)
+	var result: Array[int] = []
+	if not prior.has(finish):
+		return result
+	var current := finish
+	while true:
+		var previous := prior[current]
+		result.push_front(previous.z)
+		if current == start:
+			return result
+		current = Vector2i(previous.x, previous.y)
+	return result
+
+func _append_track(points: PackedVector3Array, path: RoadPath, start: float, end: float) -> void:
+	for index in range(path.span(start), path.span(end) + 2):
+		var at := path.sample(clampf(path.meters[index], start, end))
+		if points.is_empty() or points[-1].distance_squared_to(at) > .000001:
+			points.append(at)
+
+func _stream_circuit(point: Vector3, forward: Vector3) -> void:
+	if _circuit == null:
+		return
+	for rider: Rider in _riders:
+		if rider.actor != null:
+			if _race != null or rider.node.global_position.distance_squared_to(point) < STREAM_RANGE ** 2:
+				return
+			if not _detach_actor(rider):
+				return
+			rider.node.hide()
+	var projection := _project_window(_circuit, point, _circuit.path.length * .5, _circuit.path.length * .5)
+	if projection.y > 26.0 ** 2 or _circuit.tangent(projection.x).dot(forward) < .35:
+		return
+	var rider := _riders[_round % _riders.size()]
+	for distance: float in [20.0, 25.0, 15.0]:
+		var station := _circuit.station(projection.x + distance)
+		var index := maxi(0, _circuit_starts.bsearch(station, false) - 1)
+		var lane_id := _circuit_lanes[index]
+		var lane := _traffic.graph.lanes[lane_id]
+		var along := lane.start + station - _circuit_starts[index]
+		if along > lane.gate - 4.5 or along < lane.start + 3.5:
+			continue
+		if _traffic.lane_snapshot().get(lane_id, []).any(func(row: Dictionary) -> bool:
+				return absf(row.s - along) < 8.0):
+			continue
+		rider.road = _circuit
+		rider.station = station
+		rider.direction = 1.0
+		rider.actor = _traffic.register_rival(rider.node, lane_id, along, _circuit_turns)
+		rider.actor.speed = minf(lane.speed * .66, rider.cruise * .55)
+		rider.node.reset_physics_interpolation()
+		rider.node.show()
+		(rider.node as CollisionObject3D).collision_layer = 1
+		return
+
+func _detach_actor(rider: Rider, force := false) -> bool:
+	if rider.actor != null:
+		if is_instance_valid(_traffic) and not _traffic.unregister_rival(rider.actor, force):
+			return false
+		rider.actor = null
+		(rider.node as CollisionObject3D).collision_layer = 0
+	return true
+
 func _stream(point: Vector3, forward: Vector3) -> void:
 	var needs_spawn := false
 	for rider: Rider in _riders:
@@ -327,6 +519,9 @@ func _stream(point: Vector3, forward: Vector3) -> void:
 		rider.node.show()
 
 func _drive(rider: Rider, delta: float, speed_kph: float) -> void:
+	if rider.actor != null:
+		_drive_circuit(rider, delta)
+		return
 	var road := rider.road
 	var target := rider.cruise
 	var racing := _race != null and _race.rival == rider
@@ -352,6 +547,27 @@ func _drive(rider: Rider, delta: float, speed_kph: float) -> void:
 	rider.station = road.station(rider.station + rider.direction * travel)
 	rider.across = move_toward(rider.across, rider.direction * road.lane(rider.station), delta * 2.2)
 	_pose_rider(rider, delta)
+
+func _drive_circuit(rider: Rider, delta: float) -> void:
+	var actor := rider.actor
+	var racing := _race != null and _race.rival == rider
+	var grade := posmod(int(rider.phase), 3)
+	actor.rider_limit = [11.8, 15.4, 19.2][grade] if racing else 9.6
+	actor.pace = [1.02, 1.16, 1.28][grade] if racing else .82
+	actor.reaction = [1.28, 1.03, .86][grade]
+	actor.clearance = [2.7, 2.4, 2.15][grade]
+	actor.passing = racing and grade > 0
+	var before := rider.station
+	var project := _project_window(_circuit, _world.to_local(rider.node.global_position), before, 7.0)
+	if project.y < 6.0 ** 2 and absf(project.x - before) < 2.0 + delta * 27.0:
+		rider.station = project.x
+	if racing:
+		_race.opponent += rider.station - before
+	var axis := _circuit.tangent(rider.station)
+	var turn := axis.signed_angle_to(_circuit.tangent(rider.station + 8.0), Vector3.UP)
+	var lean := clampf(turn * actor.speed * .082, -MAX_LEAN, MAX_LEAN)
+	rider.frame.rotation.z = lerpf(rider.frame.rotation.z, lean, 1.0 - exp(-8.0 * delta))
+	rider.lamp.material_override = _flash if racing and _race.elapsed < .55 else _headlamp
 
 func _pose_rider(rider: Rider, delta: float) -> void:
 	var road := rider.road
@@ -380,7 +596,8 @@ func _advance_race(delta: float, point: Vector3, rival_before: float) -> void:
 	var station := _race.start + _race.direction * before
 	var projection := _project_window(road, point, station, 10.0 + delta * 110.0)
 	var progress := (projection.x - _race.start) * _race.direction
-	if projection.y <= pow(road.width * .5 + 2.5, 2) and absf(progress - before) <= 6.0 + delta * 100.0:
+	var distance := 6.0 + delta * 100.0 if _traffic == null else .55 + delta * 80.0
+	if projection.y <= pow(road.width * .5 + 2.5, 2) and absf(progress - before) <= distance:
 		_race.player = progress
 	var player_crossed := _race.player >= _race.length - .001
 	var rival_crossed := _race.opponent >= _race.length - .001
@@ -393,7 +610,7 @@ func _advance_race(delta: float, point: Vector3, rival_before: float) -> void:
 		won = player_over >= rival_over
 	var nickname := _race.rival.nickname
 	_result = {"rival_name": nickname, "lead_m": _race.player - _race.opponent, "won": won,
-		"reward_usd": 450 if won else 0}
+		"reward_usd": 450 if won else 0, "race_id": _round}
 	_set_notice("你率先冲线！建议奖金 $450" if won else "%s 率先冲线，下次再来！" % nickname)
 	_clear_race()
 	_play_signal()
@@ -425,7 +642,20 @@ func _build_rider(index: int) -> Rider:
 	rider.nickname = RIDER_NAMES[index]
 	rider.cruise = CRUISE[index]
 	rider.phase = float(index)
-	rider.node = Node3D.new()
+	if _traffic == null:
+		rider.node = Node3D.new()
+	else:
+		var body := AnimatableBody3D.new()
+		body.collision_layer = 0
+		body.collision_mask = 0
+		body.sync_to_physics = false
+		var shape := BoxShape3D.new()
+		shape.size = Vector3(.76, .72, 2.05)
+		var collider := CollisionShape3D.new()
+		collider.position.y = .68
+		collider.shape = shape
+		body.add_child(collider)
+		rider.node = body
 	rider.node.name = "StreetRider%d" % index
 	rider.node.set_meta("rival_name", rider.nickname)
 	rider.node.hide()

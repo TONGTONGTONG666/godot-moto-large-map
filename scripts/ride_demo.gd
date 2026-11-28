@@ -142,6 +142,7 @@ var tunnel_fx: TunnelFx
 var photo_mode: PhotoMode
 var radio: Radio
 var street_duel: StreetDuel
+var _last_duel_settled := 0
 var street_life: StreetLife
 var _slipstream_strength := 0.0
 var _slipstream_active := false
@@ -630,7 +631,7 @@ func _physics_process(delta: float) -> void:
 	var front_loose: bool = loose_route if dynamics.front_contact.loose < 0 else dynamics.front_contact.loose == 1
 	var rear_loose: bool = loose_route if dynamics.rear_contact.loose < 0 else dynamics.rear_contact.loose == 1
 	var offroad := front_loose or rear_loose
-	var at_stunt_pad := Stunts.contains(bike.position)
+	var at_stunt_pad := legacy_world and Stunts.contains(bike.position)
 	var dirt_ability: float = profile.dirt
 	var loose_fraction := (float(front_loose) + float(rear_loose)) * .5
 	var surface_state := weather.surface_state
@@ -811,15 +812,7 @@ func _physics_process(delta: float) -> void:
 	if street_duel != null:
 		var duel_status := street_duel.step(delta, bike.position, -bike.basis.z, ride_speed,
 			free_ride and passenger_jobs.trip.is_empty() and not out_of_bounds)
-		if bool(duel_status.get("finished", false)):
-			var reward := int(duel_status.get("reward_usd", 0))
-			if reward > 0:
-				var duel_snapshot := economy._snapshot()
-				economy.balance = mini(Economy.CASH_LIMIT, economy.balance + reward)
-				economy._commit(duel_snapshot)
-			var duel_notice := str(duel_status.get("notice", ""))
-			if not duel_notice.is_empty():
-				_notify(duel_notice)
+		_settle_street_duel(duel_status)
 	if street_life != null:
 		var life_state := street_life.step(delta, bike.position, ride_speed,
 			rad_to_deg(stunt.pitch), model.rpm / maxf(float(profile.redline), 1000.0),
@@ -1460,18 +1453,36 @@ func cycle_radio() -> Dictionary:
 	_notify("电台 · %s (N 切台)" % str(info.get("title", "关闭")))
 	return info
 
+func _settle_street_duel(status: Dictionary) -> void:
+	var id := int(status.get("race_id", 0))
+	if not status.get("finished", false) or id <= _last_duel_settled:
+		return
+	_last_duel_settled = id
+	var reward := int(status.get("reward_usd", 0))
+	if reward > 0:
+		var snapshot := economy._snapshot()
+		economy.balance = mini(Economy.CASH_LIMIT, economy.balance + reward)
+		economy._commit(snapshot)
+	var message := str(status.get("notice", ""))
+	if not message.is_empty():
+		_notify(message)
+
 func honk_or_challenge() -> void:
 	if not _can_ride():
 		return
 	var forward := -bike.basis.z
+	var allow_yield := true
 	if street_duel != null and not ride_event.active and passenger_jobs.trip.is_empty():
 		var duel_res := street_duel.trigger_horn_challenge(bike.position, forward)
+		allow_yield = not street_duel.is_active()
 		if bool(duel_res.get("started", false)):
 			var duel_msg := str(duel_res.get("message", ""))
 			if not duel_msg.is_empty():
 				_notify(duel_msg)
 	if street_life != null:
-		var horn_res := street_life.trigger_horn(bike.position, forward)
+		if not allow_yield:
+			street_life.cancel_traffic_yields()
+		var horn_res := street_life.trigger_horn(bike.position, forward, allow_yield)
 		if (street_duel == null or not street_duel.is_active()) and int(horn_res.get("yielded", 0)) > 0:
 			_show_flow("前车鸣笛避让")
 
