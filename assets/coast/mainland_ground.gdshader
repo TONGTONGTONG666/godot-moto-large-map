@@ -16,6 +16,19 @@ uniform float coast_sunlight = 1.0;
 varying vec3 ground_position;
 varying vec3 ground_normal;
 
+vec2 rock_cut_gradient(vec2 point, float footprint, float tilt) {
+	// 真正的坡度来自起伏函数的解析梯度，随像素覆盖范围滤除高频裂隙。
+	vec2 bedding_axis = vec2(tilt, 1.0) * 6.9;
+	vec2 joint_axis = vec2(1.0, -.64) * 9.6;
+	float bedding = dot(point, bedding_axis);
+	float joint = dot(point, joint_axis);
+	vec2 wave = sin(vec2(bedding, joint));
+	vec2 crease = cos(vec2(bedding, joint)) * .5 + .5;
+	vec2 fade = 1.0 - smoothstep(vec2(.16, .10), vec2(.62, .42), vec2(footprint));
+	fade *= wave * crease * crease;
+	return bedding_axis * (fade.x * .052) + joint_axis * (fade.y * .027);
+}
+
 void vertex() {
 	ground_position = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	ground_normal = normalize(MODEL_NORMAL_MATRIX * NORMAL);
@@ -24,6 +37,7 @@ void vertex() {
 void fragment() {
 	vec3 p = ground_position;
 	vec3 n = normalize(ground_normal);
+	float distance_to_eye = distance(p, CAMERA_POSITION_WORLD);
 	float footprint = ride_ground_footprint(p.xz);
 	float patch = ride_ground_noise(p.xz * 0.37, footprint * 0.37);
 	float grit = ride_ground_noise(p.xz * 4.8, footprint * 4.8);
@@ -37,7 +51,7 @@ void fragment() {
 	float inland_rock = smoothstep(5030.0, 5290.0, p.x);
 	float steep_face = (1.0 - smoothstep(0.63, 0.95, n.y)) * inland_rock;
 	if (steep_face > 0.001) {
-		// Oblique projections interrupt the vertical repetitions on large cuts.
+		// 斜向投影打散大面积断崖上的纵向重复。
 		vec2 face = vec2(p.z * 0.62 + p.x * 0.78, p.y + p.z * 0.16 - p.x * 0.13);
 		float beds = ride_world_field(face * vec2(0.052, 0.096) + vec2(19.0, 45.0));
 		float talus = ride_world_field(p.xz * 0.038 + vec2(8.0, 94.0));
@@ -47,9 +61,8 @@ void fragment() {
 		cut *= mix(vec3(0.65, 0.72, 0.70), vec3(1.09, 1.01, 0.91), beds);
 		rock = mix(rock, cut, steep_face * 0.89);
 	}
-	// Past the roadside, forest stands and rock bedding read at the scale
-	// of the hillside. Suppress the repetition of the close-range scans.
-	float distant = smoothstep(50.0, 245.0, distance(p, CAMERA_POSITION_WORLD));
+	// 远处用整片林地和岩层色带表现山体，减弱近景纹理的重复。
+	float distant = smoothstep(50.0, 245.0, distance_to_eye);
 	if (distant > 0.0) {
 		vec2 along_ridge = mat2(vec2(0.83, 0.56), vec2(-0.56, 0.83)) * p.xz;
 		float watershed = ride_world_field(along_ridge * vec2(0.016, 0.027) + vec2(19.0, 7.0));
@@ -106,8 +119,7 @@ void fragment() {
 		meadow *= mix(vec3(.91, .97, .92), vec3(.62, .78, .57), thicket);
 		float cape = smoothstep(4400.0, 4480.0, p.x) * (1.0 - smoothstep(4690.0, 4840.0, p.x));
 		if (cape > 0.0) {
-			// Bedding fades in and out across the bluff. The rotated second
-			// sample breaks up the repeating rock scan seen from across the bay.
+			// 岩层在崖面上间歇露出，第二层旋转采样减弱隔湾可见的重复纹理。
 			vec2 skew = vec2(p.x * .76 + p.z * .34, p.z * .77 - p.x * .37);
 			vec3 slabs = texture(harbor_rock, vec2(skew.x * .063, p.y * .108 + skew.y * .021)).rgb;
 			float bedding = .5 + .5 * sin(p.y * .76 + skew.x * .102 + folds * 2.1);
@@ -121,8 +133,8 @@ void fragment() {
 			float canopy = smoothstep(.24, .79, hills * .77 + thicket * .23);
 			float inland = smoothstep(6.0, 24.0, p.y) * smoothstep(.48, .87, n.y);
 			vec3 woodland = mix(vec3(.051, .076, .046), vec3(.120, .159, .080), canopy);
-			meadow = mix(meadow, woodland, cape * inland * smoothstep(22.0, 110.0, distance(p,
-				CAMERA_POSITION_WORLD)) * (.40 + canopy * .58));
+			meadow = mix(meadow, woodland, cape * inland * smoothstep(22.0, 110.0, distance_to_eye)
+				* (.40 + canopy * .58));
 		}
 		float exposed_rock = max(bare, strand * 0.90);
 		mainland = mix(mainland, mix(meadow, crag, exposed_rock), harbor);
@@ -139,7 +151,7 @@ void fragment() {
 		float sierra = smoothstep(5130.0, 5280.0, p.x) * (1.0 - smoothstep(5720.0, 5980.0, p.x));
 		sierra *= smoothstep(550.0, 630.0, p.z) * smoothstep(64.0, 82.0, p.y);
 		if (sierra > 0.0) {
-			// Moist gullies carry the same bands in the terrain and the scattered forest.
+			// 潮湿沟谷在地表和散布林地上共用同一组色带。
 			vec2 ridge = p.xz - vec2(5472.0, 620.0);
 			float hollow = .5 + .31 * cos(ridge.x * .042 - ridge.y * .029 + sin(ridge.y * .024) * 1.23)
 				+ .19 * sin(ridge.x * .019 + ridge.y * .051);
@@ -181,6 +193,16 @@ void fragment() {
 	vec3 color = mix(mainland, sand, sand_cover * 0.89);
 	color *= mix(vec3(0.91, 0.91, 0.95), vec3(1.17, 1.12, 1.03), patch);
 	float roughness = mix(0.80, 0.94, max(scrub_cover, sand_cover)) + (grit - 0.5) * 0.11;
+	float rock_cover = (1.0 - scrub_cover) * (1.0 - sand_cover);
+	float cut_detail = (1.0 - smoothstep(78.0, 140.0, distance_to_eye)) * rock_cover;
+	float slope_toe = smoothstep(.35, .60, n.y) * (1.0 - smoothstep(.67, .86, n.y));
+	float shore_toe = (1.0 - smoothstep(5.0, 13.0, p.y)) * (1.0 - smoothstep(.42, .75, n.y));
+	float talus = max(slope_toe, shore_toe * .78) * smoothstep(.31, .62, patch + grit * .21) * cut_detail;
+	float wet_rock = (1.0 - smoothstep(2.7, 6.5 + patch, p.y)) * rock_cover;
+	color = mix(color, rock * vec3(1.21, 1.13, 1.01) * (.77 + .39 * grit), talus * .43);
+	color *= mix(vec3(1.0), vec3(.69, .79, .84), wet_rock * .61);
+	roughness = mix(roughness, .39 + grit * .24, wet_rock * .79);
+	roughness += talus * .08 + scrub_cover * (1.0 - scrub_cover) * (grit - .42) * .19;
 	vec3 weather = ride_ground_weather(p.xz, n.y, footprint, patch, grit, 0.92, 0.0, 0.0,
 		color, roughness);
 
@@ -198,11 +220,21 @@ void fragment() {
 			rock_relief += vec3(rock_z.x, rock_z.y, 0.0) * weights.z;
 		}
 		vec3 relief = mix(rock_relief * 0.74, vec3(scrub_relief.x, 0.0, scrub_relief.y) * 0.42, scrub_cover);
+		if (cut_detail > .01) {
+			float slope = 1.0 - smoothstep(.64, .95, n.y);
+			float rock_pixel = max(footprint, fwidth(p.y));
+			vec2 section_x = rock_cut_gradient(p.zy, rock_pixel, .09);
+			vec2 section_z = rock_cut_gradient(p.xy, rock_pixel, -.13);
+			vec2 ledge = rock_cut_gradient(p.xz, footprint, .27) * weights.y * .42;
+			vec3 cut = vec3(section_z.x * weights.z + ledge.x,
+				section_x.y * weights.x + section_z.y * weights.z, section_x.x * weights.x + ledge.y);
+			relief += (cut * slope * (1.0 - talus * .72) + rock_relief * (talus * .55 + slope * .11)) * cut_detail;
+		}
 		relief *= detail * ride_weather_relief(weather) * (1.0 - sand_cover * 0.58);
 		NORMAL = normalize(mat3(VIEW_MATRIX) * (n + relief - n * dot(n, relief)));
 	}
 	float cloud = ride_weather_noise((p.xz + TIME * vec2(1.34, 0.57)) * 0.012);
 	ALBEDO = color * mix(1.0, mix(0.78, 1.06, smoothstep(0.2, 0.8, cloud)), coast_sunlight);
 	ROUGHNESS = roughness;
-	SPECULAR = mix(0.33, 0.24, max(scrub_cover, sand_cover));
+	SPECULAR = mix(mix(0.33, 0.24, max(scrub_cover, sand_cover)), .53, wet_rock);
 }

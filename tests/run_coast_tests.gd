@@ -25,6 +25,10 @@ func run() -> void:
 	var missing: int=0
 	var blocked: int=0
 	var sampled: int=0
+	# 道路几何验收忽略临时驶过的车辆，仍检测地形和固定障碍。
+	var moving_traffic: Array[RID] = []
+	for vehicle: CollisionObject3D in get_nodes_in_group("town_traffic"):
+		moving_traffic.append(vehicle.get_rid())
 	for route: Dictionary in d.world.routes:
 		var points: PackedVector3Array=route.points
 		var stations := PackedFloat32Array([0.0])
@@ -44,6 +48,7 @@ func run() -> void:
 				var p: Vector3=points[i]+side*lateral
 				p.y=d.world.height_at(p.x,p.z)
 				var q=PhysicsRayQueryParameters3D.create(p+Vector3.UP*50,p-Vector3.UP*2,1)
+				q.exclude = moving_traffic
 				var hit: Dictionary=d.get_world_3d().direct_space_state.intersect_ray(q)
 				sampled+=1
 				if hit.is_empty():

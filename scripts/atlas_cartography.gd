@@ -10,7 +10,7 @@ const TEXT := Color("#edf5f3")
 const MUTED := Color("#9ab6bd")
 const HIGHWAY_INK := Color("#efcb83")
 const ARTERIAL_INK := Color("#cde2d3")
-const COLORS := [TEXT, Color("#f4c781"), Color("#a8e0a5"), Color("#89cdf6"), Color("#dcb8ff"), ACCENT]
+const COLORS := [TEXT, Color("#f4c781"), Color("#a8e0a5"), Color("#89cdf6"), Color("#dcb8ff"), ACCENT, Color("#f0a67c")]
 const ORIGINAL_AREA := Rect2(-640, -1020, 5150, 2070)
 const MAINS := ["island", "crossing", "mainland", "yunridge", "mirror_west", "mirror_east", "east_cliff"]
 const REGIONS := [
@@ -45,12 +45,17 @@ var _lake := PackedVector2Array()
 var _river := PackedVector2Array()
 var _pans: Array[Rect2] = []
 var _roads: Array[Dictionary] = []
+var _regions: Array = []
 var _contour_major := PackedVector2Array()
 var _contour_minor := PackedVector2Array()
 
 func setup(world: Node3D) -> void:
 	_land.clear()
+	_lake.clear()
+	_river.clear()
 	_roads.clear()
+	_regions = REGIONS.duplicate()
+	area = ORIGINAL_AREA
 	var island := PackedVector2Array()
 	var points: PackedVector3Array = world.routes[0].points
 	for index: int in range(0, points.size()-1, 16):
@@ -66,14 +71,18 @@ func setup(world: Node3D) -> void:
 	for route: Dictionary in world.routes:
 		var main: bool = route.id in MAINS or float(route.width) >= 8.1
 		var kind := str(route.get("category", "")) if route.get("regional", false) else ""
-		_add_road(route.points, main, route.dirt, route.id == "crossing", route.get("closed", false), false, kind)
+		_add_road(route.points, main, route.dirt, route.id == "crossing" or route.get("bridge", false),
+			route.get("closed", false), false, kind)
 	for access: Dictionary in world.pullouts:
 		_add_road(access.points, false, access.dirt, false, false, true)
 	var regional: Variant = world.get("regional")
 	if regional != null:
-		var new_outline: Variant = regional.get("outline")
-		if new_outline is PackedVector2Array and new_outline.size() >= 3:
-			_land.append(new_outline)
+		_land.append(regional.legacy_outline)
+		_land.append(regional.frontier_outline)
+		area = area.merge(regional.bounds.grow(85.0))
+		for city: Dictionary in regional.cities:
+			var label_at := Vector2(city.center.x, city.bounds.position.y - 62.0)
+			_regions.append([city.title, label_at, 0.0])
 	for road: Dictionary in _roads:
 		area = area.merge(road.bounds.grow(85.0))
 	_build_contours(world)
@@ -99,19 +108,24 @@ func _add_road(points: PackedVector3Array, main: bool, dirt: bool, bridge: bool,
 
 func _build_contours(world: Node3D) -> void:
 	const STEP := 28.0
-	var columns := ceili(ORIGINAL_AREA.size.x / STEP)+1
-	var rows := ceili(ORIGINAL_AREA.size.y / STEP)+1
+	_contour_major.clear()
+	_contour_minor.clear()
+	var origin := ORIGINAL_AREA.position + ((area.position - ORIGINAL_AREA.position) / STEP).floor() * STEP
+	var columns := ceili((area.end.x - origin.x) / STEP) + 1
+	var rows := ceili((area.end.y - origin.y) / STEP) + 1
 	var heights := PackedFloat32Array()
 	heights.resize(columns*rows)
 	for row: int in rows:
 		for col: int in columns:
-			var point := ORIGINAL_AREA.position+Vector2(col,row)*STEP
+			var point := origin + Vector2(col, row) * STEP
 			var land := false
 			for shape: PackedVector2Array in _land:
 				if Geometry2D.is_point_in_polygon(point, shape):
 					land = true
 					break
-			heights[row*columns+col] = world.height_at(point.x,point.y) if land else 0.0
+			var frontier: bool = point.x > 8064.0 or (point.x > 7640.0 and absf(point.y) > 1152.0)
+			heights[row*columns+col] = world.mainland.height_at(point.x, point.y) \
+				if land and frontier else (world.height_at(point.x, point.y) if land else 0.0)
 	for row: int in rows-1:
 		for col: int in columns-1:
 			var index := row*columns+col
@@ -122,7 +136,7 @@ func _build_contours(world: Node3D) -> void:
 			var top := floori(max_height/20.0)
 			if top < bottom:
 				continue
-			var point := ORIGINAL_AREA.position+Vector2(col,row)*STEP
+			var point := origin + Vector2(col, row) * STEP
 			var corners := [point,point+Vector2(STEP,0),point+Vector2(STEP,STEP),point+Vector2(0,STEP)]
 			for tier: int in range(bottom,top+1):
 				var level := 20.0*tier
@@ -249,6 +263,13 @@ func _draw_symbols() -> void:
 	var interior := Rect2(Vector2(18,18),size-Vector2(36,36))
 	var occupied: Array[Rect2] = []
 	var pins: Array[Vector2] = []
+	for region: Array in _regions:
+		if zoom < float(region[2]):
+			continue
+		var point := screen(region[1])
+		var label_size := 18 if float(region[2]) == 0.0 else 15
+		var width := font.get_string_size(region[0], HORIZONTAL_ALIGNMENT_LEFT, -1, label_size).x
+		_place_label(point-Vector2(width*.5,10),region[0],label_size,Color("#bbd2ce"),occupied,interior)
 	for place: Dictionary in filtered:
 		var pixel := screen(_flat(place.at))
 		if not interior.has_point(pixel) or place == selected:
@@ -266,13 +287,6 @@ func _draw_symbols() -> void:
 		_symbol(pixel, place.category, 7.0, bool(place.get("visited",false)))
 		if zoom >= .42 or place.category == 5:
 			_place_label(pixel+Vector2(12,-10),place.title,13,TEXT,occupied,interior)
-	for region: Array in REGIONS:
-		if zoom < float(region[2]):
-			continue
-		var point := screen(region[1])
-		var label_size := 20 if float(region[2]) == 0.0 else 15
-		var width := font.get_string_size(region[0], HORIZONTAL_ALIGNMENT_LEFT, -1, label_size).x
-		_place_label(point-Vector2(width*.5,10),region[0],label_size,Color("#bbd2ce"),occupied,interior)
 	if not selected.is_empty():
 		var at := screen(_flat(selected.at))
 		if interior.has_point(at):
@@ -317,6 +331,9 @@ func _symbol(at: Vector2, category: int, radius: float, visited: bool) -> void:
 			draw_circle(at,2.1,tint,true,-1.0,true)
 		5:
 			draw_arc(at, radius*.87, 0.0, TAU, 6, tint, 2.1, true)
+			draw_circle(at, 2.1, tint, true, -1.0, true)
+		6:
+			draw_arc(at, radius * .80, PI * .25, TAU + PI * .25, 4, tint, 2.1, true)
 			draw_circle(at, 2.1, tint, true, -1.0, true)
 		_:
 			draw_circle(at,radius*.55,tint,true,-1.0,true)

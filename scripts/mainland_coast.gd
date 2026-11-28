@@ -17,10 +17,11 @@ const CAMP_ID := "camp_road"
 const OBSERVATORY_WIDTH := 7.4
 const CAMP_WIDTH := 6.4
 const BAY_CENTER_X := 1550.0
-const GRID_ORIGIN := Vector2(896, -1152)
+const GRID_ORIGIN := Vector2(896, -1920)
+const LEGACY_GRID_ORIGIN := Vector2(896, -1152)
 const TILE := 128
 const STEP := 4
-const TILES := Vector2i(56, 18)
+const TILES := Vector2i(78, 30)
 const REGIONAL_EDGE := 4608.0
 const FIELD_CELL := 32.0
 const GROUND_SHADER = preload("res://assets/coast/mainland_ground.gdshader")
@@ -32,6 +33,7 @@ const AmericanRoutes = preload("res://scripts/american_routes.gd")
 const AmericanRoadMesh = preload("res://scripts/american_road_mesh.gd")
 const AmericanCityscape = preload("res://scripts/american_cityscape.gd")
 const HarborCorridor = preload("res://scripts/harbor_corridor.gd")
+const FrontierScenery = preload("res://scripts/frontier_scenery.gd")
 const LOOP_KNOTS := [
 	Vector3(1140,11,-140), Vector3(1140,11,-236), Vector3(1180,16,-335),
 	Vector3(1280,29,-405), Vector3(1430,47,-437), Vector3(1570,64,-408),
@@ -70,6 +72,7 @@ var _district_field: Dictionary = {}
 var _heights := PackedFloat32Array()
 var _height_columns: int
 var _ground: ShaderMaterial
+var _frontier_ground: ShaderMaterial
 var _concrete: StandardMaterial3D
 var _bridge_steel: StandardMaterial3D
 var _paint: StandardMaterial3D
@@ -107,6 +110,9 @@ func setup(world: Node3D) -> void:
 	_add_corridor(_field, landing, 6.3, 34.0)
 	_prepare_materials()
 	_build_terrain()
+	var frontier_scenery := FrontierScenery.new()
+	frontier_scenery.name = "FrontierScenery"
+	add_child(frontier_scenery)
 	_build_bridge(junction)
 	_build_road(loop, LAND_ROAD_WIDTH, .071)
 	_ridge_rails()
@@ -130,6 +136,7 @@ func setup(world: Node3D) -> void:
 	_pass_chevrons(east.roads[East.WEATHER].points,east.roads[East.WEATHER].width,Vector2(2635,-817))
 	_pass_chevrons(east.roads[East.RIDGE].points,east.roads[East.RIDGE].width,Vector2(3190,-755))
 	regional.finish(world)
+	frontier_scenery.build(world, self)
 	regional_roads = AmericanRoadMesh.new()
 	regional_roads.name = "RegionalRoads"
 	add_child(regional_roads)
@@ -189,10 +196,13 @@ func road_recovery(from: Vector3, heading: Vector3) -> Transform3D:
 	return Transform3D(Basis.looking_at(direction),point)
 
 func height_at(x: float, z: float) -> float:
-	var grid := (Vector2(x,z)-GRID_ORIGIN)/STEP
+	var at := Vector2(x, z)
+	var origin := LEGACY_GRID_ORIGIN if AmericanRoutes.Frontier.legacy_edge(at) <= 0.0 else GRID_ORIGIN
+	var grid := (at - origin) / STEP
 	var cell := Vector2i(grid.floor())
 	var offset := grid-Vector2(cell)
-	var index := cell.y*_height_columns+cell.x
+	var row := cell.y + int((origin.y - GRID_ORIGIN.y) / STEP)
+	var index := row * _height_columns + cell.x
 	var a := _heights[index]
 	var b := _heights[index+1]
 	var c := _heights[index+_height_columns]
@@ -342,6 +352,8 @@ func _natural_height(x: float, z: float) -> float:
 
 func _shaped_height(x: float, z: float) -> float:
 	var at := Vector2(x,z)
+	if absf(z) > AmericanRoutes.Frontier.LEGACY_HALF_DEPTH and x < REGIONAL_EDGE:
+		return -10.0
 	if x >= REGIONAL_EDGE:
 		return regional.ground_height(at)
 	var cell := Vector2i((at/FIELD_CELL).floor())
@@ -387,6 +399,7 @@ func _prepare_materials() -> void:
 		preload("res://assets/environment/rock_face_02_rock_face_02_diff_2k.jpg"))
 	_ground.set_shader_parameter("dune_center",Vector2(camp_site.x+13.0,camp_site.z+13.0))
 	_ground.set_shader_parameter("quarry_center",Inland.PIT_CENTER)
+	_frontier_ground = FrontierScenery.ground_material()
 	_concrete = _material(Color("#8b8d83"),.89)
 	_bridge_steel = _material(Color("#42676a"),.62,.32)
 	_paint = _material(Color("#dcd6be"),.85)
@@ -460,7 +473,9 @@ func _build_tile(start_x: int, start_z: int) -> MeshInstance3D:
 	arrays[Mesh.ARRAY_INDEX] = indices
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
-	var tile := _add_mesh(self,mesh,Vector3(GRID_ORIGIN.x+start_x*STEP,0,GRID_ORIGIN.y+start_z*STEP),_ground)
+	var at := GRID_ORIGIN + Vector2(start_x, start_z) * STEP
+	var is_frontier := AmericanRoutes.Frontier.legacy_edge(at + Vector2.ONE * TILE * .5) > 0.0
+	var tile := _add_mesh(self, mesh, Vector3(at.x, 0, at.y), _frontier_ground if is_frontier else _ground)
 	tile.name = "MainlandTerrain"
 	return tile
 

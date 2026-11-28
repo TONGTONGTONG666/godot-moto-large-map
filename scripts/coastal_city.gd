@@ -5,6 +5,7 @@ const TownRoutes = preload("res://scripts/town_routes.gd")
 const Planting = preload("res://assets/environment/roadside_planting.gd")
 const APARTMENT = preload("res://assets/coast/city_apartment.glb")
 const GLAZING = preload("res://assets/coast/town_glazing.gdshader")
+const FRONTAGE_FINISH = preload("res://assets/coast/city_facade.gdshader")
 const TOWN_WALLS := [Color("#b3a79b"), Color("#a5aca4"), Color("#beac98"), Color("#b1babc")]
 const TOWN_SHOPS := [Color("#4c635d"), Color("#766050"), Color("#596e75"), Color("#74584d")]
 const TOWN_ROOFS := [Color("#5b514b"), Color("#525957"), Color("#71675b"), Color("#4c5458")]
@@ -57,11 +58,13 @@ static func build(world: Node3D) -> void:
    # Facades on the north side face south, toward the main town street.
    wrapper.rotation.y=PI if z == -115.0 else 0.0
    var style := posmod(roundi(x / 5.0) + roundi(z / 6.0), TOWN_WALLS.size())
+   wrapper.set_meta("town_frontage_style", style)
    var facade := APARTMENT.instantiate()
    _town_finishes(world, facade, style, finishes)
    wrapper.add_child(facade)
    _shop_front(shop_parts, wrapper.transform, TOWN_SHOPS[style])
    _roof_services(shop_parts, wrapper.transform, TOWN_ROOFS[style], style)
+   _facade_trim(shop_parts, wrapper.transform, TOWN_WALLS[style], TOWN_SHOPS[style], style)
    world.add_child(wrapper)
    var body := StaticBody3D.new()
    body.name="TownBuildingCollision"
@@ -175,8 +178,30 @@ static func _shop_front(parts: Array, frame: Transform3D, color: Color) -> void:
   _shop_part(parts, frame, Vector3(x, .25, 6.20), Vector3(1.27, .51, .66), color.darkened(.27))
   _shop_part(parts, frame, Vector3(x, .52, 6.20), Vector3(1.31, .095, .72), trim.darkened(.31))
 
-static func _shop_part(parts: Array, frame: Transform3D, at: Vector3, size: Vector3, color: Color) -> void:
- parts.append([frame * Transform3D(Basis.from_scale(size), at), color])
+static func _shop_part(parts: Array, frame: Transform3D, at: Vector3, size: Vector3, color: Color,
+  luminous := false) -> void:
+ parts.append([frame * Transform3D(Basis.from_scale(size), at), Color(color, float(luminous))])
+
+static func _facade_trim(parts: Array, frame: Transform3D, wall: Color, shop: Color, style: int) -> void:
+ var stone := wall.lerp(Color("#ddcdb0"), .52)
+ for side: float in [-1.0, 1.0]:
+  _shop_part(parts, frame, Vector3(side * 4.65, 9.48, 0), Vector3(.22, .53, 10.07), wall)
+  _shop_part(parts, frame, Vector3(side * 4.65, 9.78, 0), Vector3(.38, .14, 9.61), stone)
+  _shop_part(parts, frame, Vector3(0, 9.93 if side < 0 else 9.78, side * 4.90),
+   Vector3(9.67, .14, .42), stone)
+ for y: float in [3.12, 6.06]:
+  _shop_part(parts, frame, Vector3(0, y, 5.05), Vector3(9.43, .15, .32), stone)
+  _shop_part(parts, frame, Vector3(0, y + .10, 5.13), Vector3(9.53, .065, .33), stone.lightened(.12))
+ for floor_y: float in [3.75, 6.75]:
+  for x: float in [-3.0, 0.0, 3.0]:
+   _shop_part(parts, frame, Vector3(x, floor_y, 5.10), Vector3(2.07, .095, .40), stone)
+ _shop_part(parts, frame, Vector3(0, 9.48, 4.90), Vector3(9.48, .53, .22), wall)
+ var blade := Vector3(-3.91 if style % 2 == 0 else 3.91, 4.09, 5.68)
+ for y: float in [-.67, .67]:
+  _shop_part(parts, frame, blade + Vector3(0, y, -.23), Vector3(.108, .11, 1.04), shop.darkened(.36))
+ _shop_part(parts, frame, blade, Vector3(.157, 1.70, .95), shop.darkened(.27))
+ _shop_part(parts, frame, blade, Vector3(.187, 1.50, .78),
+  Color("#efb778") if style % 2 == 0 else Color("#88cabe"), true)
 
 static func _town_pocket_gardens(world: Node3D, parts: Array) -> void:
  for index: int in 4:
@@ -210,6 +235,8 @@ static func _roof_services(parts: Array, frame: Transform3D, roof: Color, style:
  for louvre: int in 4:
   _shop_part(parts, frame, at + Vector3(0, -.13 + louvre * .073, .627),
    Vector3(1.34, .039, .024), roof.darkened(.36))
+ _shop_part(parts, frame, at + Vector3(1.10, -.09, -.26), Vector3(.83, .29, .51), housing.darkened(.19))
+ _shop_part(parts, frame, at + Vector3(1.41, .085, -.26), Vector3(.33, .10, .59), housing.lightened(.10))
  if style != 1:
   var vent := Vector3(2.97 if style % 2 == 0 else -2.64, 9.62, -2.83)
   _shop_part(parts, frame, vent, Vector3(.41, .89, .45), roof)
@@ -217,10 +244,10 @@ static func _roof_services(parts: Array, frame: Transform3D, roof: Color, style:
 
 static func _flush_shop_fronts(world: Node3D, parts: Array) -> void:
  var origin := Vector3(322, 0, -163)
- var material := StandardMaterial3D.new()
- material.roughness = .85
- material.vertex_color_use_as_albedo = true
- material.vertex_color_is_srgb = true
+ var material := ShaderMaterial.new()
+ material.shader = FRONTAGE_FINISH
+ material.set_shader_parameter("surface_kind", 8)
+ world.town_glazing.append(material)
  var batch := MultiMesh.new()
  batch.transform_format = MultiMesh.TRANSFORM_3D
  batch.use_colors = true
@@ -230,7 +257,8 @@ static func _flush_shop_fronts(world: Node3D, parts: Array) -> void:
   var pose: Transform3D = parts[index][0]
   pose.origin -= origin
   batch.set_instance_transform(index, pose)
-  batch.set_instance_color(index, parts[index][1])
+  var tint: Color = parts[index][1]
+  batch.set_instance_color(index, tint.srgb_to_linear())
  var frontage := MultiMeshInstance3D.new()
  frontage.name = "TownShopFronts"
  frontage.position = origin

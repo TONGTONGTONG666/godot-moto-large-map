@@ -2,6 +2,7 @@ shader_type spatial;
 render_mode diffuse_burley, specular_schlick_ggx;
 
 #include "res://assets/weather/surface.gdshaderinc"
+#include "res://assets/coast/window_interior.gdshaderinc"
 
 uniform sampler2D plaster_scan : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
 uniform int surface_kind = 0;
@@ -12,6 +13,8 @@ varying vec3 object_point;
 varying vec3 object_normal;
 varying vec3 instance_origin;
 varying vec3 instance_size;
+varying vec3 pane_across;
+varying vec3 pane_up;
 
 float noise_hash(vec2 v) {
 	vec3 p = fract(v.xyx * vec3(.1031, .11369, .13787));
@@ -48,6 +51,8 @@ void vertex() {
 	object_normal = NORMAL;
 	instance_origin = MODEL_MATRIX[3].xyz;
 	instance_size = vec3(length(MODEL_MATRIX[0].xyz), length(MODEL_MATRIX[1].xyz), length(MODEL_MATRIX[2].xyz));
+	pane_across = normalize(abs(NORMAL.z) >= abs(NORMAL.x) ? MODELVIEW_MATRIX[0].xyz : MODELVIEW_MATRIX[2].xyz);
+	pane_up = normalize(MODELVIEW_MATRIX[1].xyz);
 }
 
 void fragment() {
@@ -55,41 +60,44 @@ void fragment() {
 	float horizontal = step(abs(world_normal.x), abs(world_normal.z));
 	vec2 wall = vec2(mix(world_point.z, world_point.x, horizontal), world_point.y);
 	float facing = clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0);
-	if (surface_kind == 2) {
-		// 用同一层玻璃绘制窗框、后退的百叶和反射天光。
+	if (surface_kind == 2 || surface_kind == 6) {
+		bool tower = surface_kind == 6;
 		float along_x = step(abs(object_normal.x), abs(object_normal.z));
 		vec2 pane = vec2(mix(object_point.z, object_point.x, along_x), object_point.y) + .5;
 		float width = mix(instance_size.z, instance_size.x, along_x);
-		float divisions = max(1.0, ceil(width / 1.39));
-		vec2 frame_grid = vec2(pane.x * divisions, pane.y);
-		float edge = cell_edge(frame_grid);
-		float edge_blur = clamp(max(fwidth(frame_grid.x), fwidth(frame_grid.y)) * .48, .007, .14);
-		float frame = 1.0 - smoothstep(.022, .022 + edge_blur, edge);
-		float stripe = noise_hash(floor(instance_origin.xz * 8.3) + vec2(instance_origin.y * 4.0, floor(frame_grid.x)));
-		float grazing = 1.0 - facing;
-		grazing *= grazing;
-		vec3 reflected = reflect(-VIEW, NORMAL);
-		float sky = .59 + .41 * smoothstep(-.2, .62, (mat3(INV_VIEW_MATRIX) * reflected).y);
-		float inside = 1.0 - smoothstep(.034, .21, edge);
-		float shade_edge = .58 + (stripe - .5) * .58;
-		float shade = smoothstep(shade_edge - .009, shade_edge + edge_blur, pane.y);
-		float slat_y = pane.y - VIEW.y * .035;
-		float slats = .80 + .20 * (1.0 - abs(fract(slat_y * 10.0) * 2.0 - 1.0))
-			* (1.0 - smoothstep(.018, .065, fwidth(slat_y)));
-		vec3 cloth = mix(vec3(.085, .073, .059), vec3(.201, .174, .137), stripe) * slats;
-		float lit_shade = shade * mix(.36, .90, stripe);
-		vec3 room = mix(tint * (.23 + pane.y * .42) + vec3(.024, .016, .010), cloth, lit_shade)
-			* (1.0 - .48 * inside);
-		vec3 glass = mix(room, tint * .37 + vec3(.092, .126, .157) * sky,
-			(grazing * .60 + .17) * mix(1.0, .46, evening));
-		vec3 metal = tint * .28 + vec3(.062, .058, .048);
-		ALBEDO = mix(glass, metal, frame);
-		METALLIC = mix(.21, .25, frame);
-		ROUGHNESS = mix(.15 + stripe * .10, .55, frame);
-		EMISSION = vec3(.005, .010, .021) * sky * grazing * (1.0 - frame);
-		vec3 room_light = mix(vec3(.52, .25, .083), vec3(.41, .28, .15), stripe);
-		EMISSION += room_light * evening * smoothstep(.59, .89, stripe)
-			* (1.0 - shade * (.37 + slats * .14)) * (1.0 - frame) * (1.0 - .45 * inside);
+		vec2 span = tower ? max(vec2(1.0), round(vec2(width / 1.57, instance_size.y / 3.3)))
+			: vec2(max(1.0, ceil(width / 1.39)), 1.0);
+		vec2 grid = pane * span;
+		vec2 pixels = fwidth(grid);
+		float footprint = max(pixels.x, pixels.y);
+		vec2 margin = tower ? vec2(.045, .12) : vec2(.026);
+		vec2 local = fract(grid);
+		vec2 edge = min(local, 1.0 - local);
+		vec2 blur = clamp(pixels * .56, vec2(.008), vec2(.20));
+		vec2 trim = 1.0 - smoothstep(margin - blur, margin + blur, edge);
+		float frame = max(max(trim.x, trim.y), step(.5, abs(object_normal.y)));
+		float seed = noise_hash(floor(grid) + floor(instance_origin.xz * 8.3)
+			+ vec2(instance_origin.y * 4.0, dot(object_normal, vec3(7.4, 0.0, 13.1))));
+		float night = evening * smoothstep(tower ? .67 : .51, .89, seed);
+		vec3 room = tint * (.36 + seed * .21);
+		float fixture = 0.0;
+		if (footprint < .18 && frame < .99) {
+			vec2 opening = (local - margin) / (1.0 - 2.0 * margin);
+			vec2 size = vec2(width, instance_size.y) / span * (1.0 - 2.0 * margin);
+			vec3 ray = interior_ray(VIEW, pane_across, pane_up, facing);
+			vec3 near_room = interior_room(opening, ray, vec3(size, tower ? 3.1 : 1.9),
+				seed, 0.0, night, footprint, fixture);
+			float detail = 1.0 - smoothstep(.09, .18, footprint);
+			room = mix(room, near_room, detail);
+			fixture *= detail;
+		}
+		vec3 reflected = mat3(INV_VIEW_MATRIX) * reflect(-VIEW, NORMAL);
+		vec3 glazing = interior_glass(room, tint, reflected, facing, evening);
+		ALBEDO = mix(glazing, tint * .33 + vec3(.055, .051, .043), frame);
+		METALLIC = mix(.08, .63, frame);
+		ROUGHNESS = mix((tower ? .20 : .15) + seed * .065, .37, frame);
+		SPECULAR = mix(.57, .46, frame);
+		EMISSION = (room * .82 + vec3(.70, .334, .101) * (fixture + .24)) * night * (1.0 - frame);
 	} else if (surface_kind == 3 || surface_kind == 7) {
 		float course = surface_kind == 7 ? object_point.y * instance_size.y / .183
 			: object_point.x * instance_size.x / .66;
@@ -113,29 +121,26 @@ void fragment() {
 		vec3 thread = mix(tint, vec3(.46, .41, .32), .57 * stripe);
 		ALBEDO = thread * dyed;
 		ROUGHNESS = .91;
-	} else if (surface_kind == 5) {
-		ALBEDO = tint * .78;
-		ROUGHNESS = .39;
-		EMISSION = tint * evening * (1.40 + .22 * facing);
-	} else if (surface_kind == 6) {
-		float along_x = step(abs(object_normal.x), abs(object_normal.z));
-		float width = mix(instance_size.z, instance_size.x, along_x);
-		vec2 panel = vec2(mix(object_point.z, object_point.x, along_x), object_point.y) + .5;
-		vec2 span = vec2(max(1.0, round(width / 1.57)), max(1.0, round(instance_size.y / 3.3)));
-		vec2 grid = panel * span;
-		vec2 line = abs(fract(grid) - .5);
-		vec2 blur = clamp(fwidth(grid) * .48, vec2(.008), vec2(.20));
-		float jamb = smoothstep(.435 - blur.x, .465 + blur.x, line.x);
-		float spandrel = smoothstep(.364 - blur.y, .419 + blur.y, line.y);
-		float trim = max(jamb, spandrel);
-		float tenant = noise_hash(floor(grid) + floor(instance_origin.xz * 3.0));
-		float sky_y = (mat3(INV_VIEW_MATRIX) * reflect(-VIEW, NORMAL)).y;
-		vec3 glazing = tint * (.62 + .29 * tenant) + vec3(.053, .077, .094)
-			* smoothstep(-.2, .56, sky_y) * (1.12 - .76 * facing);
-		ALBEDO = mix(glazing, tint * .43 + vec3(.034, .039, .035), trim);
-		ROUGHNESS = mix(.28, .65, trim);
-		METALLIC = .26;
-		EMISSION = vec3(.27, .15, .069) * evening * smoothstep(.73, .98, tenant) * (1.0 - trim);
+	} else if (surface_kind == 5 || surface_kind == 8) {
+		// 发光面板与普通幕墙附件共用批次，窄灯箱的两侧都有复古图案。
+		float lit = surface_kind == 5 ? 1.0 : COLOR.a;
+		ALBEDO = tint * mix(1.0, .78, lit);
+		ROUGHNESS = mix(.85, .39, lit);
+		EMISSION = tint * evening * lit * (1.40 + .22 * facing);
+		if (lit > .5 && instance_size.y > 1.2 && instance_size.x < .25 && abs(object_normal.x) > .5) {
+			vec2 panel = object_point.zy;
+			float blur = clamp(max(fwidth(panel.x), fwidth(panel.y)), .004, .065);
+			float rim = abs(max(abs(panel.x) * 1.09, abs(panel.y)) - .40);
+			float pinstripe = 1.0 - smoothstep(.020, .020 + blur, rim);
+			float enamel = interior_rect(panel, vec2(0.0), vec2(.425, .465), blur);
+			float oval = 1.0 - smoothstep(.79, 1.0 + blur * 3.0,
+				length((panel - vec2(0.0, .125)) * vec2(3.9, 6.7)));
+			float type_bars = interior_rect(panel, vec2(0.0, -.140), vec2(.269, .030), blur)
+				+ interior_rect(panel, vec2(0.0, -.243), vec2(.192, .019), blur);
+			float paint = max(pinstripe * .90, max(oval, type_bars));
+			ALBEDO = tint * (.20 + enamel * .23 + paint * .76);
+			EMISSION = tint * evening * (.22 + paint * 2.05) * enamel;
+		}
 	} else {
 		bool concrete = surface_kind == 1;
 		vec2 slab = wall / (concrete ? vec2(1.50, .57) : vec2(.34, .125));

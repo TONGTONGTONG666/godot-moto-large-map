@@ -1,5 +1,7 @@
 extends RefCounted
 
+const Frontier = preload("res://scripts/frontier_routes.gd")
+const LEGACY_CITY_COUNT := 5
 const CITY_LAYOUT := [
 	["beacon_harbor", "Beacon Harbor", Vector3(4896, 24, -374), "harbor",
 		["Pier 8 Freight", "Seafarers Market", "Beacon Lighthouse"]],
@@ -11,6 +13,12 @@ const CITY_LAYOUT := [
 		["Foundry Loading Yard", "Union Market", "Ironwood Steelworks"]],
 	["liberty_heights", "Liberty Heights", Vector3(7584, 52, -365), "metro",
 		["Liberty Parcel Terminal", "Liberty Exchange", "Federal Plaza"]],
+	["snowcrest_pass", "Snowcrest Pass", Vector3(8560, 128, -1280), "mountain",
+		["Timberline Depot", "Snowcrest Cableway", "Alpine Overlook"]],
+	["emerald_bay", "Emerald Bay", Vector3(9620, 22, -180), "harbor",
+		["Emerald Marina", "Coral Promenade", "East Cape Lighthouse"]],
+	["redrock_canyon", "Redrock Canyon", Vector3(8620, 46, 1220), "desert",
+		["Redrock Diner", "Canyon Fuel Stop", "Crimson Arch View"]],
 ]
 const AVENUES := [-180.0, -90.0, 0.0, 90.0, 180.0]
 const STREETS := [-132.0, -44.0, 44.0, 132.0]
@@ -65,41 +73,58 @@ var landmarks: Array[Dictionary] = []
 var segments: Array[Dictionary] = []
 var junctions: Array[Dictionary] = []
 var outline := PackedVector2Array()
+var legacy_outline := PackedVector2Array()
+var frontier_outline := PackedVector2Array()
 var bounds := Rect2()
 var terminals: Array[Dictionary]:
 	get:
-		return landmarks
+		return landmarks.filter(func(site: Dictionary) -> bool: return not site.get("frontier", false))
 var _scenery: Node3D
 var _nodes: Dictionary = {}
 var _road_index: Dictionary = {}
 var _grade_cells: Dictionary = {}
 var _interchange_cells: Dictionary = {}
+var _frontier_grade_cells: Dictionary = {}
+var _frontier_interchange_cells: Dictionary = {}
+var _deck_cells: Dictionary = {}
+var _building_frontier := false
 var _legacy_join := Vector3.ZERO
 
 func prepare(legacy_join: Vector3) -> void:
 	_legacy_join = legacy_join
-	for template: Array in CITY_LAYOUT:
-		_city(template)
+	for index: int in LEGACY_CITY_COUNT:
+		_city(CITY_LAYOUT[index])
 	_connect_region()
 	for junction: Dictionary in junctions:
 		if junction.city_id.is_empty() and junction.id != "cape_gateway":
-			_index_interchange(junction.at)
+			_index_interchange(_interchange_cells, junction.at)
+	var legacy_junction_count := junctions.size()
+	_building_frontier = true
+	for index: int in range(LEGACY_CITY_COUNT, CITY_LAYOUT.size()):
+		_city(CITY_LAYOUT[index])
+	Frontier.connect_frontier(self)
+	for index: int in range(legacy_junction_count, junctions.size()):
+		var junction := junctions[index]
+		if junction.city_id.is_empty():
+			_index_interchange(_frontier_interchange_cells, junction.at)
+	_building_frontier = false
 	_make_outline()
 
 func finish(world: Node3D) -> void:
 	var attached: Dictionary = {}
 	for segment: Dictionary in segments:
+		var is_frontier: bool = segment.get("frontier", false)
 		var points: PackedVector3Array = segment.points
 		for index: int in points.size():
 			var point := points[index]
-			point.y = world.height_at(point.x, point.z)
+			point.y = world.height_at(point.x, point.z) if is_frontier else world.mainland.height_at(point.x, point.z)
 			points[index] = point
 		segment.points = points
 		var joins: Array[Dictionary] = []
 		for node_id: String in [segment.from, segment.to]:
 			var junction: Dictionary = _nodes[node_id]
 			var at: Vector3 = junction.at
-			at.y = world.height_at(at.x, at.z)
+			at.y = world.height_at(at.x, at.z) if is_frontier else world.mainland.height_at(at.x, at.z)
 			junction.at = at
 			if attached.has(node_id):
 				joins.append({"at": at, "road": attached[node_id]})
@@ -146,14 +171,35 @@ func legacy_height(at: Vector2, height: float) -> float:
 	if at.x < _legacy_join.x - 18.0:
 		return height
 	var blend := smoothstep(4448.0, 4608.0, at.x)
-	return _cape_cove(at, lerpf(_grade(at, _cape_relief(at, height)), _graded_ground(at), blend))
+	return _cape_cove(at, lerpf(_grade(at, _cape_relief(at, height), _grade_cells, _interchange_cells),
+		_graded_ground(at), blend))
 
 func ground_height(at: Vector2) -> float:
+	if Frontier.legacy_edge(at) > 0.0:
+		return _frontier_ground(at)
 	return _cape_cove(at, _graded_ground(at))
+
+func deck_height(at: Vector2, ground: float) -> float:
+	if at.x < 6780.0:
+		return ground
+	return maxf(ground, _grade(at, ground, _deck_cells, {}, true))
+
+func _frontier_ground(at: Vector2) -> float:
+	if at.x < 7640.0:
+		return -10.0
+	var height := Frontier.height(at)
+	for index: int in range(LEGACY_CITY_COUNT, cities.size()):
+		var city := cities[index]
+		var bounds: Rect2 = city.bounds
+		var outside := ((at - bounds.get_center()).abs() - bounds.size * .5).max(Vector2.ZERO)
+		height = lerpf(city.center.y, height, smoothstep(0.0, 95.0, outside.length()))
+	height = _grade(at, height, _frontier_grade_cells, _frontier_interchange_cells)
+	return lerpf(-10.0, height, smoothstep(0.0, 100.0, Frontier.legacy_edge(at)))
 
 func _graded_ground(at: Vector2) -> float:
 	var height := _base_height(at)
-	for city: Dictionary in cities:
+	for index: int in LEGACY_CITY_COUNT:
+		var city := cities[index]
 		var bounds: Rect2 = city.bounds
 		var center: Vector3 = city.center
 		var outside := ((at - bounds.get_center()).abs() - bounds.size * .5).max(Vector2.ZERO)
@@ -165,7 +211,7 @@ func _graded_ground(at: Vector2) -> float:
 			apron += 77.0 * facing_ridge * (1.0 - smoothstep(22.0, 104.0, outside.x))
 		if distance < apron:
 			height = lerpf(center.y, height, smoothstep(0.0, apron, distance))
-	return _grade(at, height)
+	return _grade(at, height, _grade_cells, _interchange_cells)
 
 static func median_half(segment: Dictionary, along: float, length: float) -> float:
 	var taper: float = segment.median_taper_m
@@ -237,6 +283,8 @@ func _site(city: Dictionary, zone: Dictionary, kind: String, title: String, row:
 	])
 	var site := {"id": id, "title": title, "city_id": city.id, "zone": zone.zone, "job_kind": kind,
 		"road_id": _city_segment(city.id, row, column), "road": -1, "at": access[-1], "access": access}
+	if _building_frontier:
+		site.frontier = true
 	landmarks.append(site)
 	zone.landmark = site
 
@@ -294,7 +342,7 @@ func _node(id: String, at: Vector3, city_id: String = "") -> void:
 	_nodes[id] = junction
 
 func _link(id: String, title: String, category: String, from: String, to: String,
-		interior: Array[Vector3], lanes: int) -> void:
+		interior: Array, lanes: int, bridge := false) -> void:
 	var city := category == "city"
 	var interstate := category == "interstate"
 	var lane_width := CITY_LANE_WIDTH if city else (INTERSTATE_LANE_WIDTH if interstate else US_LANE_WIDTH)
@@ -311,13 +359,20 @@ func _link(id: String, title: String, category: String, from: String, to: String
 		"sidewalks": city, "sidewalk_width": SIDEWALK_WIDTH if city else 0.0, "sidewalk_offset": SIDEWALK_OFFSET,
 		"surface_offset": SURFACE_OFFSET, "median_width": MEDIAN_WIDTH if interstate else 0.0,
 		"median_taper_m": MEDIAN_TAPER if interstate else 0.0}
+	if _building_frontier:
+		segment.frontier = true
+		segment.bridge = bridge
 	segments.append(segment)
 	for node_id: String in [from, to]:
 		var junction: Dictionary = _nodes[node_id]
 		junction.degree += 1
 		junction.arterial = junction.arterial or (city and lanes >= 2)
 	if not city:
-		_index_grade(points, width * .5 + 6.0, width * .5 + (36.0 if id == "us20_cape" else 56.0))
+		var field := _frontier_grade_cells if _building_frontier else _grade_cells
+		if bridge:
+			_index_grade(_deck_cells, points, width * .5 + 2.8, width * .5 + 2.8)
+		else:
+			_index_grade(field, points, width * .5 + 6.0, width * .5 + (36.0 if id == "us20_cape" else 56.0))
 
 func _sample(knots: Array[Vector3]) -> PackedVector3Array:
 	var curve := Curve3D.new()
@@ -331,7 +386,7 @@ func _sample(knots: Array[Vector3]) -> PackedVector3Array:
 			backward * point.distance_to(next) * .22)
 	return curve.get_baked_points()
 
-func _index_grade(points: PackedVector3Array, flat: float, reach: float) -> void:
+func _index_grade(field: Dictionary, points: PackedVector3Array, flat: float, reach: float) -> void:
 	var padding := Vector2.ONE * reach
 	for index: int in range(1, points.size()):
 		var first := points[index - 1]
@@ -345,18 +400,18 @@ func _index_grade(points: PackedVector3Array, flat: float, reach: float) -> void
 		for cell_z: int in range(area_start.y, area_end.y + 1):
 			for cell_x: int in range(area_start.x, area_end.x + 1):
 				var cell := Vector2i(cell_x, cell_z)
-				if not _grade_cells.has(cell):
-					_grade_cells[cell] = []
-				_grade_cells[cell].append(sample)
+				if not field.has(cell):
+					field[cell] = []
+				field[cell].append(sample)
 
-func _grade(at: Vector2, height: float) -> float:
+func _grade(at: Vector2, height: float, field: Dictionary, interchanges: Dictionary, deck := false) -> float:
 	var cell := Vector2i((at / GRADE_CELL).floor())
-	if not _grade_cells.has(cell):
+	if not field.has(cell):
 		return height
 	var nearest := INF
 	var target := height
 	var weight := 0.0
-	for sample: Array in _grade_cells[cell]:
+	for sample: Array in field[cell]:
 		var offset: Vector2 = at - sample[0]
 		var span: Vector2 = sample[1]
 		var fraction := clampf(offset.dot(span) * float(sample[2]), 0.0, 1.0)
@@ -365,14 +420,14 @@ func _grade(at: Vector2, height: float) -> float:
 		if distance < nearest and distance < reach * reach:
 			nearest = distance
 			target = lerpf(sample[3], sample[4], fraction)
-			weight = 1.0 - smoothstep(sample[5], reach, sqrt(distance))
+			weight = 1.0 if deck else 1.0 - smoothstep(sample[5], reach, sqrt(distance))
 	var graded := lerpf(height, target, weight)
-	for junction: Vector3 in _interchange_cells.get(cell, []):
+	for junction: Vector3 in interchanges.get(cell, []):
 		var distance := at.distance_to(Vector2(junction.x, junction.z))
 		graded = lerpf(junction.y, graded, smoothstep(14.0, 32.0, distance))
 	return graded
 
-func _index_interchange(at: Vector3) -> void:
+func _index_interchange(field: Dictionary, at: Vector3) -> void:
 	var center := Vector2(at.x, at.z)
 	var padding := Vector2.ONE * 32.0
 	var first := Vector2i(((center - padding) / GRADE_CELL).floor())
@@ -380,9 +435,9 @@ func _index_interchange(at: Vector3) -> void:
 	for x: int in range(first.x, last.x + 1):
 		for z: int in range(first.y, last.y + 1):
 			var cell := Vector2i(x, z)
-			if not _interchange_cells.has(cell):
-				_interchange_cells[cell] = []
-			_interchange_cells[cell].append(at)
+			if not field.has(cell):
+				field[cell] = []
+			field[cell].append(at)
 
 func _base_height(at: Vector2) -> float:
 	var coast := minf(minf(at.x - 4350.0, 7990.0 + 26.0 * cos(at.y * .008) - at.x),
@@ -481,11 +536,28 @@ func _shore(x: float, side: float) -> float:
 
 func _make_outline() -> void:
 	for x: int in range(4370, 7980, 56):
-		outline.append(Vector2(x, _shore(x, -1.0) + 16.0))
+		legacy_outline.append(Vector2(x, _shore(x, -1.0) + 16.0))
 	for z: int in range(-900, 910, 56):
-		outline.append(Vector2(7980.0 + 26.0 * cos(z * .008), z))
+		legacy_outline.append(Vector2(7980.0 + 26.0 * cos(z * .008), z))
 	for x: int in range(7980, 4369, -56):
-		outline.append(Vector2(x, _shore(x, 1.0) - 16.0))
+		legacy_outline.append(Vector2(x, _shore(x, 1.0) - 16.0))
+	frontier_outline = PackedVector2Array([
+		Vector2(8210, -600), Vector2(8195, -965), Vector2(8120, -1090),
+		Vector2(7950, -1240), Vector2(7780, -1400), Vector2(7750, -1740),
+		Vector2(7870, -1850), Vector2(8600, -1855), Vector2(9170, -1880),
+		Vector2(10100, -1855), Vector2(10675, -1830), Vector2(10720, -840),
+		Vector2(10660, -310), Vector2(10710, 370), Vector2(10670, 1030),
+		Vector2(10700, 1620), Vector2(10655, 1815), Vector2(9900, 1830),
+		Vector2(9010, 1808), Vector2(8300, 1840), Vector2(7770, 1815),
+		Vector2(7730, 1410), Vector2(7915, 1220), Vector2(8125, 1110),
+		Vector2(8215, 940), Vector2(8220, 85), Vector2(8540, 144),
+		Vector2(8820, 106), Vector2(9030, 6), Vector2(9140, -105),
+		Vector2(9195, -230), Vector2(9160, -360), Vector2(9030, -475),
+		Vector2(8790, -578), Vector2(8530, -610),
+	])
+	var envelope := legacy_outline.duplicate()
+	envelope.append_array(frontier_outline)
+	outline = Geometry2D.convex_hull(envelope)
 	bounds = Rect2(outline[0], Vector2.ZERO)
 	for point: Vector2 in outline:
 		bounds = bounds.expand(point)

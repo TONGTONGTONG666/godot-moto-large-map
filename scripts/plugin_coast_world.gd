@@ -129,7 +129,7 @@ func height_at(x: float,z: float) -> float:
 		if mainland.on_deck(x,z):
 			return mainland.deck_height(x)
 		if mainland.contains_ground(x,z):
-			return mainland.height_at(x,z)
+			return mainland.regional.deck_height(Vector2(x,z), mainland.height_at(x,z))
 	if terrain != null:
 		var h: float = terrain.data.get_surface_height(Vector3(x,0,z))
 		if not is_nan(h): return h
@@ -187,7 +187,7 @@ func _index_surface(points: PackedVector3Array, radius: float, surface: String) 
 
 func outside_world(at: Vector3) -> bool:
 	return at.y < -4.0 or at.x < -740.0 or at.x >= Mainland.GRID_ORIGIN.x + Mainland.TILES.x * Mainland.TILE \
-		or absf(at.z) > (1120.0 if at.x > 2050.0 else 740.0) \
+		or absf(at.z) > (-Mainland.GRID_ORIGIN.y - 40.0 if at.x > 2050.0 else 740.0) \
 		or mainland.inland.submerged(at) or mainland.north.submerged(at) or mainland.east.submerged(at)
 
 func region_name(at: Vector3) -> String:
@@ -360,8 +360,9 @@ func _ocean() -> void:
 	var sea := MeshInstance3D.new()
 	sea.name = "CoastalOcean"
 	var plane := PlaneMesh.new()
-	plane.size = Vector2(13900,10000)
-	sea.position.x = 2500.0
+	var east := Mainland.GRID_ORIGIN.x + Mainland.TILES.x * Mainland.TILE
+	plane.size = Vector2(east + 740.0 + 8400.0, Mainland.TILES.y * Mainland.TILE + 8400.0)
+	sea.position.x = (east - 740.0) * .5
 	sea.mesh = plane
 	sea.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_sea_material = ShaderMaterial.new()

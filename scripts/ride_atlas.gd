@@ -14,7 +14,8 @@ const LINE := Color("#2b424a")
 const ACCENT := Chart.ACCENT
 const TEXT := Chart.TEXT
 const MUTED := Chart.MUTED
-const FILTERS := ["全部地点", "路书地标", "街区互动", "驾驶挑战", "测速点", "载客站"]
+const FRONTIER_CATEGORY := 6
+const FILTERS := ["全部地点", "路书地标", "街区互动", "驾驶挑战", "测速点", "载客站", "边疆地点"]
 const OVERVIEW_STOPS := ["town","south","north","ferry","ridge","south_bay","yun_lookout","mirror_pier","red_beacon"]
 const RIDES := [
 	{"title": "湾口晨骑", "tag": "街区 · 海岸公路", "ids": ["town", "bay", "south"]},
@@ -50,7 +51,7 @@ var _dirty := true
 var _first_open := true
 var _panel_bounds := Rect2()
 var _buttons: Array[Dictionary] = []
-var _tally: Array[int] = [0,0,0,0,0,0]
+var _tally: Array[int] = [0,0,0,0,0,0,0]
 var _city_stations: Array[Dictionary] = []
 var _city_index := -1
 var _world: Node3D
@@ -109,6 +110,33 @@ func setup(world: Node3D, tour: Tour, town: Town, events: Events, speed_traps: S
 		_add(place)
 		if str(place.get("job_kind", "")) == "depot":
 			_city_stations.append(place)
+	_add_frontier_places(world)
+
+func _add_frontier_places(world: Node3D) -> void:
+	for site: Dictionary in world.regional.landmarks:
+		if not site.get("frontier", false) or _by_id.has(site.id):
+			continue
+		var place := site.duplicate()
+		place.category = FRONTIER_CATEGORY
+		place.minzoom = .20
+		place.hint = "沿城市街道驶入地标泊位。"
+		_add(place)
+	for city: Dictionary in world.regional.cities.slice(world.regional.LEGACY_CITY_COUNT):
+		var road := nav.road_map.road_index("%s_ave_2_1" % city.id)
+		var at: Vector3 = city.center
+		at.y = world.height_at(at.x, at.z)
+		_add({"id": city.id, "title": city.title, "at": at, "road": road, "yaw": PI,
+			"category": FRONTIER_CATEGORY, "minzoom": 0.0, "frontier": true, "hint": "城镇中心 · 主街"})
+	var road := nav.road_map.road_index("us101_cape_south")
+	var points: PackedVector3Array = world.routes[road].points
+	var index := points.size() / 2
+	var at := points[index]
+	var forward := (points[index + 1] - points[index - 1]).slide(Vector3.UP).normalized()
+	at += forward.cross(Vector3.UP) * 2.8
+	at.y = world.height_at(at.x, at.z)
+	_add({"id": "white_sands_coast", "title": "White Sands Coast", "at": at, "road": road,
+		"yaw": atan2(-forward.x, -forward.z), "category": FRONTIER_CATEGORY, "minzoom": .15,
+		"frontier": true, "hint": "极东海角 · 白沙海岸公路"})
 
 func _add(place: Dictionary) -> void:
 	places.append(place)
@@ -150,7 +178,7 @@ func _layout() -> void:
 	_panel_bounds = Rect2(size.x-panel_width-24.0,112.0,panel_width,maxf(356,size.y-224.0))
 	_clip.position = Vector2(24,112)
 	_clip.size = Vector2(maxf(100,_panel_bounds.position.x-40.0),_panel_bounds.size.y)
-	_min_zoom = maxf(.026,minf((_clip.size.x-50.0)/chart.area.size.x,(_clip.size.y-40.0)/chart.area.size.y))
+	_min_zoom = minf((_clip.size.x-50.0)/chart.area.size.x,(_clip.size.y-40.0)/chart.area.size.y)
 	chart.zoom = maxf(_min_zoom,chart.zoom)
 	chart.pointer = chart.pointer.clamp(Vector2.ONE*22, _clip.size-Vector2.ONE*22)
 	_dirty = true
@@ -420,7 +448,7 @@ func _draw() -> void:
 		return
 	draw_rect(Rect2(Vector2.ZERO,size), BACKGROUND)
 	_buttons.clear()
-	_label(Vector2(25,57),"五城公路地图",35,TEXT)
+	_label(Vector2(25,57),"海岸公路地图",35,TEXT)
 	_label(Vector2(27,85),"%d 个地点  ·  %d 座载客站" % [places.size(), _tally[5]],16,MUTED)
 	var header_x := size.x-552.0
 	_button(Rect2(header_x,42,35,36),"‹",func(): _cycle_filter(-1))

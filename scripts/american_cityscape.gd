@@ -36,6 +36,7 @@ const SHUTTER := "shutter"
 const RUBBLE := "rubble"
 const FACADE = preload("res://assets/coast/city_facade.gdshader")
 const PORT_FINISH = preload("res://assets/coast/harbor_street.gdshader")
+const PORT_WINDOWS = preload("res://assets/coast/harbor_windows.gdshader")
 const PLASTER_SCAN = preload("res://assets/coast/city_apartment_modular_urban_apartments_facade_plaster_diff_1k.jpg")
 const SHOP_WINDOW = preload("res://assets/coast/city_shop_window.gdshader")
 const CityLandmarks = preload("res://scripts/city_landmarks.gd")
@@ -483,7 +484,6 @@ func _building(block: Block, at: Vector2, size: Vector3, wall: Color, roof: Colo
 		if size.x >= 17.0 and block.style != "industrial" and not (block.style == "metro" and size.y >= 38.0):
 			_place(block, false, BOX, base+Vector3.UP*(size.y+1.45), Vector3(4.7,2.3,5.8),
 				roof.lightened(.11), yaw)
-			_rooftop_equipment(block, base, size, yaw, roof)
 	var columns := clampi(floori(size.x / 3.8), 2, 11)
 	var floors := clampi(floori(size.y / 3.35), 1, 19)
 	var tower := block.style == "metro" and floors >= 4
@@ -499,6 +499,8 @@ func _building(block: Block, at: Vector2, size: Vector3, wall: Color, roof: Colo
 	var banded := shop and variant % 2 == 1 and block.style in ["industrial", "metro"]
 	var frame := Transform3D(Basis(Vector3.UP, yaw), base)
 	_roof_profile(block, frame, size, tint, roof, variant, gable)
+	if not gable:
+		_rooftop_equipment(block, frame, size, roof, trim, variant)
 	var street_side := signf(at.x) * signf(cos(yaw))
 	var wrap := shop and not yard and absf(at.x) > 15.0 and block.access.is_empty()
 	var wrap_span := minf(13.4, size.z * .67)
@@ -559,6 +561,8 @@ func _building(block: Block, at: Vector2, size: Vector3, wall: Color, roof: Colo
 		if floor_index == 0 or (floors > 5 and floor_index % 4 == 2):
 			var cornice := Vector3(size.x+.35,.19,size.z+.35)
 			_place(block, false, BOX, base+Vector3.UP*(rise*(floor_index+1)-.29), cornice, trim, yaw)
+			_place(block, true, BOX, base + Vector3.UP * (rise * (floor_index + 1) - .17),
+				Vector3(size.x + .59, .075, size.z + .59), trim.lightened(.13), yaw)
 	var finishes: Dictionary = STREET_FINISHES[block.style]
 	if shop:
 		_shopfront(block, frame, -size.z * .5, size.x, finishes, tint, shade, variant, false, yard)
@@ -604,6 +608,8 @@ func _building(block: Block, at: Vector2, size: Vector3, wall: Color, roof: Colo
 		_entry(block, door, entry_width, yaw, trim)
 	if not residential and not block.port_avenue:
 		_side_foundations(block, base, size, yaw, wall, trim)
+	if floors >= 2 and not tower and (variant != 3 or shop):
+		_facade_utilities(block, frame, size, rise, variant, roof, gable)
 	if tower:
 		_tower_order(block, frame, size, tint, trim, variant)
 
@@ -712,17 +718,88 @@ func _eaves(block: Block, base: Vector3, size: Vector3, yaw: float, fascia: Colo
 		_place(block, false, BOX, ridge + Vector3.UP * .41,
 			Vector3(.77, .12, .86), fascia.darkened(.38), yaw)
 
-func _rooftop_equipment(block: Block, base: Vector3, size: Vector3, yaw: float, roof: Color) -> void:
-	var equipment := Color("#747977").lerp(roof, .39)
-	var frame := Transform3D(Basis(Vector3.UP, yaw), base + Vector3.UP * (size.y + .72))
+func _rooftop_equipment(block: Block, frame: Transform3D, size: Vector3, roof: Color,
+		trim: Color, variant: int) -> void:
+	var roof_frame := frame.translated_local(Vector3.UP * size.y)
+	var coping := roof.lerp(trim, .65)
 	for side: float in [-1.0, 1.0]:
-		var at := frame * Vector3(side * size.x * .25, 0, size.z * .24)
-		_place(block, false, BOX, at, Vector3(2.1, .92, 1.38), equipment, yaw)
-		_place(block, true, BOX, at + frame.basis * Vector3(0, -.04, -.70),
-			Vector3(1.83, .51, .076), equipment.darkened(.37), yaw)
-		for slat: int in 4:
-			_place(block, true, BOX, at + frame.basis * Vector3(0, -.24 + slat * .12, -.75),
-				Vector3(1.75, .038, .073), equipment.lightened(.11), yaw)
+		_sidewalk_piece(BOX, Vector3(0, .77, side * size.z * .50),
+			Vector3(size.x + .53, .13, .40), coping, block, roof_frame)
+		_sidewalk_piece(BOX, Vector3(side * size.x * .50, .77, 0),
+			Vector3(.40, .13, size.z - .40), coping, block, roof_frame)
+	if block.style == "industrial" and size.x >= 25.0:
+		return
+	var equipment := Color("#a3a69c").lerp(roof, .44)
+	var large_service_roof := size.x >= 17.0 and block.style != "industrial" \
+		and not (block.style == "metro" and size.y >= 38.0)
+	for side: float in [-1.0, 1.0]:
+		var at := Vector3(side * size.x * .31, .90, size.z * .23)
+		_cooling_unit(block, roof_frame.translated_local(at), Vector3(2.17, .96, 1.42), equipment, large_service_roof)
+		_sidewalk_piece(BOX, at + Vector3(-side * 1.68, -.40, .12),
+			Vector3(1.34, .37, .59), equipment.darkened(.19), block, roof_frame)
+	if size.x >= 15.0 and size.y >= 8.0 and variant % 2 == 0 and size.y < 38.0:
+		_water_tower(block, roof_frame.translated_local(Vector3(-size.x * .27, .28, -size.z * .26)),
+			variant == 2 and block.style != "harbor")
+	if variant != 0 and size.y >= 10.0:
+		var aerial := Vector3(size.x * .29, .28, -size.z * .24)
+		if block.style == "metro" and size.y >= 38.0:
+			aerial = Vector3(2.95, 8.54 + (2.40 if variant % 2 == 0 else 4.85), 1.2)
+		_roof_aerial(block, roof_frame.translated_local(aerial))
+
+func _cooling_unit(block: Block, frame: Transform3D, size: Vector3, paint: Color, skyline := false) -> void:
+	var yaw := frame.basis.get_euler().y
+	var grille := paint.darkened(.59)
+	_place(block, not skyline, BOX, frame.origin, size, paint, yaw)
+	_sidewalk_piece(BOX, Vector3(0, size.y * .52, 0), Vector3(size.x * 1.04, .08, size.z * 1.05),
+		paint.lightened(.18), block, frame)
+	_sidewalk_piece(BOX, Vector3(0, -.01, -size.z * .51), Vector3(size.x * .84, size.y * .70, .046),
+		grille, block, frame)
+	for slat: int in 4:
+		_sidewalk_piece(BOX, Vector3(0, size.y * (-.25 + slat * .16), -size.z * .54),
+			Vector3(size.x * .80, .034, .033), paint, block, frame)
+
+func _water_tower(block: Block, frame: Transform3D, steel: bool) -> void:
+	var tank := Color("#778582") if steel else Color("#856449")
+	var band := Color("#414a47")
+	_sidewalk_piece(ROUND, Vector3(0, 2.88, 0), Vector3(2.57, 2.00, 2.57), tank, block, frame)
+	_sidewalk_piece(ROUND, Vector3(0, 3.94, 0), Vector3(2.83, .16, 2.83), band, block, frame)
+	_sidewalk_piece(ROUND, Vector3(0, 4.07, 0), Vector3(2.43, .14, 2.43), tank.darkened(.29), block, frame)
+	for height: float in [1.97, 2.51, 3.13, 3.70]:
+		_sidewalk_piece(ROUND, Vector3(0, height, 0), Vector3(2.64, .073, 2.64), band, block, frame)
+	for z: float in [-.82, .82]:
+		for x: float in [-.82, .82]:
+			_sidewalk_piece(BOX, Vector3(x, .95, z), Vector3(.16, 1.91, .16), band, block, frame)
+		_place(block, true, BOX, frame * Vector3(0, .94, z), Vector3(.092, 2.26, .089),
+			band, frame.basis.get_euler().y, false, Vector3(0, 0, signf(z) * .69))
+
+func _roof_aerial(block: Block, frame: Transform3D) -> void:
+	var yaw := frame.basis.get_euler().y
+	var zinc := Color("#8c9992")
+	for side: float in [-1.0, 1.0]:
+		_place(block, true, BOX, frame * Vector3(side * .32, 1.11, 0), Vector3(.065, 2.24, .079),
+			zinc, yaw, false, Vector3(0, 0, side * .23))
+	for height: float in [.25, .83, 1.43, 1.99]:
+		_sidewalk_piece(BOX, Vector3(0, height, 0), Vector3(.98 - height * .44, .058, .10), zinc, block, frame)
+	_sidewalk_piece(ROUND, Vector3(0, 2.32, 0), Vector3(.069, 1.17, .069), zinc, block, frame)
+	_sidewalk_piece(BOX, Vector3(0, 2.69, 0), Vector3(1.32, .049, .049), DARK, block, frame)
+	_sidewalk_piece(BOX, Vector3(0, 2.48, 0), Vector3(.86, .044, .044), zinc, block, frame)
+
+func _facade_utilities(block: Block, frame: Transform3D, size: Vector3, rise: float,
+		variant: int, roof: Color, gable: bool) -> void:
+	var side := -1.0 if variant % 2 == 0 else 1.0
+	var paint := Color("#b3b4a5").lerp(roof, .37)
+	var back := Transform3D(frame.basis.rotated(Vector3.UP, PI),
+		frame * Vector3(side * size.x * .31, rise * 1.17, size.z * .5 + .24))
+	_cooling_unit(block, back, Vector3(1.13, .49, .43), paint)
+	for offset: float in [-.40, .40]:
+		_sidewalk_piece(BOX, Vector3(offset, -.28, .02), Vector3(.065, .075, .56), DARK, block, back)
+	if not gable:
+		var downpipe := Vector3(side * (size.x * .5 - .29), 0, size.z * .5 + .10)
+		_sidewalk_piece(ROUND, downpipe + Vector3.UP * (size.y * .48 + .34),
+			Vector3(.102, size.y * .96, .102), paint.darkened(.43), block, frame)
+		for height: float in [1.10, rise + .40, size.y - .42]:
+			_sidewalk_piece(ROUND, downpipe + Vector3.UP * height, Vector3(.129, .095, .129),
+				paint.darkened(.20), block, frame)
 
 func _window_surround(block: Block, at: Vector3, pane: Vector3, yaw: float, trim: Color,
 		outward: float, floor_index: int) -> void:
@@ -738,6 +815,8 @@ func _window_surround(block: Block, at: Vector3, pane: Vector3, yaw: float, trim
 	_place(block, true, WINDOW_FRAME, at + normal * .034, Vector3(pane.x + border, pane.y + border, .22), surround, yaw)
 	_place(block, true, BOX, at - Vector3.UP * (pane.y * .51) + normal * .085,
 		Vector3(pane.x + border * 1.5, .12, .35), trim, yaw)
+	_place(block, true, BOX, at - Vector3.UP * (pane.y * .51 - .077) + normal * .107,
+		Vector3(pane.x + border * 1.7, .055, .40), trim.lightened(.12), yaw)
 	if pane.x > 1.15:
 		_place(block, true, BOX, at + Vector3.UP * (pane.y * .19) + normal * .067,
 			Vector3(pane.x, .045, .033), surround.darkened(.26), yaw)
@@ -895,6 +974,14 @@ func _storefront_canopy(block: Block, frame: Transform3D, face: float, span: flo
 			continue
 		_place(block, true, BOX, frame * Vector3(x, edge - .23, face - depth * .42),
 			Vector3(.105, .13, depth * .88), joinery.darkened(.22), yaw, false, Vector3(.31, 0, 0))
+		if index in [0, piers]:
+			var foot := frame * Vector3(x, 0, face - depth * .90)
+			if _lot_clear(block, foot, .25):
+				var ground := _base(block, Vector2(foot.x, foot.z))
+				var rise := frame.origin.y + edge - ground.y
+				_place(block, true, ROUND, ground + Vector3.UP * (rise * .5),
+					Vector3(.084, rise, .084), BRONZE_PATINA.darkened(.25), yaw)
+				_place(block, true, ROUND, ground + Vector3.UP * .12, Vector3(.145, .25, .145), STEEL, yaw)
 	var apron := frame * Vector3(0, .031, face - depth * .49)
 	if _lot_clear(block, apron, depth * .51, false):
 		var paving := Color(STREET_FINISHES[block.style].base).lerp(TRIM, .35)
@@ -1025,6 +1112,14 @@ func _shop_sign(block: Block, frame: Transform3D, x: float, face: float, span: f
 	_place(block, true, PORT_WALL if timber else BOX, at,
 		Vector3(width, .67, .131), board, yaw)
 	block.frontage_signs.append({"at": at - frame.basis.z * .078, "yaw": yaw + PI, "title": title})
+	var blade_x := span * (.43 if x >= 0.0 else -.43)
+	var blade := Vector3(blade_x, height + .83, face - .70)
+	for offset: float in [-.66, .66]:
+		_sidewalk_piece(BOX, blade + Vector3(0, offset, .19), Vector3(.11, .10, 1.11),
+			board.darkened(.30), block, frame)
+	_sidewalk_piece(BOX, blade, Vector3(.157, 1.65, .93), board.darkened(.23), block, frame)
+	_sidewalk_piece(OPAL, blade, Vector3(.187, 1.49, .78),
+		Color("#edab60") if variant % 2 == 0 else Color("#81c9be"), block, frame)
 
 func _shop_corner(block: Block, frame: Transform3D, size: Vector3, side: float, stone: Color) -> void:
 	var offset := frame * Vector3(side * (size.x * .5 + 1.36), 0, -size.z * .5 + 2.03)
@@ -1033,6 +1128,7 @@ func _shop_corner(block: Block, frame: Transform3D, size: Vector3, side: float, 
 		return
 	var yaw := frame.basis.get_euler().y
 	_place(block, true, CONCRETE, base + Vector3.UP * .025, Vector3(2.13, .062, 1.96), stone, yaw)
+	_curb_bollard(block, base - frame.basis.z * .72, yaw)
 	match block.style:
 		"harbor", "industrial":
 			var wood := Color("#80694e") if block.style == "harbor" else Color("#705e4e")
@@ -1185,6 +1281,8 @@ func _port_window(block: Block, at: Vector3, pane: Vector3, yaw: float, trim: Co
 	_place(block, true, WINDOW_FRAME, at + normal * .038, Vector3(pane.x + .15, pane.y + .15, .23), trim, yaw)
 	_place(block, true, BOX, at - Vector3.UP * (pane.y * .51) + normal * .085,
 		Vector3(pane.x + .29, .12, .34), trim, yaw)
+	_place(block, true, BOX, at - Vector3.UP * (pane.y * .51 - .075) + normal * .107,
+		Vector3(pane.x + .33, .054, .40), trim.lightened(.12), yaw)
 	_place(block, true, BOX, at + normal * .063, Vector3(.043, pane.y + .01, .04), trim, yaw)
 	for side: float in [-1.0, 1.0]:
 		var shutter := Vector3(side * (pane.x * .50 + .21), 0, 0).rotated(Vector3.UP, yaw)
@@ -1304,12 +1402,25 @@ func _streetscape(block: Block, palette: Dictionary) -> void:
 				var height := 5.25 + fposmod(x * .54, 1.35)
 				if formal:
 					var stone := Color("#9f9880")
-					_place(block, true, CONCRETE, base + Vector3.UP * .16, Vector3(2.55, .40, 2.55), stone)
-					_place(block, true, BOX, base + Vector3.UP * .36, Vector3(2.30, .058, 2.30), DARK.lerp(leaf, .49))
+					_tree_pit(block, base, stone, leaf)
 				_place(block, true, tree_kind, base + Vector3.UP * (.38 if formal else -.09),
 					Vector3(width, height, width), Color.WHITE.lerp(leaf, .20), yaw)
 				_place(block, true, "scrub", base + Vector3(.96, .22 if formal else -.05, -.47 * side),
 					Vector3(1.20, .69, 1.20), Color.WHITE.lerp(leaf, .33), yaw + 1.5)
+
+func _tree_pit(block: Block, at: Vector3, stone: Color, leaf: Color) -> void:
+	_place(block, true, CONCRETE, at + Vector3.UP * .14, Vector3(2.48, .35, 2.48), stone.darkened(.13))
+	_place(block, true, BOX, at + Vector3.UP * .31, Vector3(2.21, .08, 2.21), DARK.lerp(leaf, .38))
+	for side: float in [-1.0, 1.0]:
+		_place(block, true, BOX, at + Vector3(0, .35, side * 1.12),
+			Vector3(2.56, .13, .29), stone.lightened(.12))
+		_place(block, true, BOX, at + Vector3(side * 1.12, .35, 0),
+			Vector3(.29, .13, 1.95), stone.lightened(.12))
+
+func _curb_bollard(block: Block, at: Vector3, yaw: float) -> void:
+	_place(block, true, ROUND, at + Vector3.UP * .32, Vector3(.19, .66, .19), DARK, yaw)
+	_place(block, true, ROUND, at + Vector3.UP * .52, Vector3(.199, .055, .199), Color("#d6ad69"), yaw)
+	_place(block, true, ROUND, at + Vector3.UP * .64, Vector3(.214, .061, .214), STEEL, yaw)
 
 func _block_verges(block: Block, palette: Dictionary) -> void:
 	var leaf := Color(palette.leaf)
@@ -1438,7 +1549,11 @@ func _first_street_frontage(block: Block, city_bounds: Rect2, palette: Dictionar
 			var tree_kind := "pine" if block.style == "mountain" else "broadleaf"
 			var tree_width := 5.4 if metro else (3.65 if tree_kind == "pine" else 4.5)
 			var height := 6.75 + fposmod(offset * .89 + block.variation, 1.25)
-			_place(block, true, tree_kind, garden - Vector3.UP * .035,
+			var tree_base := garden - Vector3.UP * .035
+			if block.style == "harbor" and _lot_clear(block, garden, 1.41):
+				_tree_pit(block, garden, stone, leaf)
+				tree_base = garden + Vector3.UP * .31
+			_place(block, true, tree_kind, tree_base,
 				Vector3(tree_width, height, tree_width), Color.WHITE.lerp(leaf, .22), offset * .23)
 			_place(block, true, "scrub", garden + Vector3(-2.94, 0, -.77),
 				Vector3(4.1 if metro else 2.8, 1.25, 1.87), Color.WHITE.lerp(leaf, .27), offset)
@@ -1790,11 +1905,16 @@ func _prepare_meshes() -> void:
 	display.material = glass
 	_primitives[SHOP_GLASS] = display
 	_finishes[SHOP_GLASS] = glass
-	for kind: String in [PORT_WALL, PORT_GLASS, PORT_ROOF, RUBBLE]:
+	_primitives[PORT_GLASS] = box
+	var port_glass := ShaderMaterial.new()
+	port_glass.shader = PORT_WINDOWS
+	port_glass.set_shader_parameter("projected_panes", true)
+	_finishes[PORT_GLASS] = port_glass
+	for kind: String in [PORT_WALL, PORT_ROOF, RUBBLE]:
 		_primitives[kind] = roof if kind == PORT_ROOF else box
 		var finish := ShaderMaterial.new()
 		finish.shader = PORT_FINISH
-		finish.set_shader_parameter("finish", {PORT_WALL: 1, PORT_GLASS: 3, PORT_ROOF: 2, RUBBLE: 5}[kind])
+		finish.set_shader_parameter("finish", {PORT_WALL: 1, PORT_ROOF: 2, RUBBLE: 5}[kind])
 		finish.set_shader_parameter("masonry", preload("res://assets/surfaces/brown_mud_rocks_01_color.jpg"))
 		_finishes[kind] = finish
 	_primitives[ADOBE] = box
