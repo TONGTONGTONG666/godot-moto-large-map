@@ -27,7 +27,8 @@ from collections import defaultdict
 import numpy as np
 import rasterio
 from pyproj import Transformer
-from shapely.geometry import LineString, Polygon, Point
+from shapely.geometry import LineString, Polygon, Point, box as shapely_box
+from shapely.ops import polygonize, unary_union
 
 REPO_ROOT = r"D:\chatgpt_L\godot-moto-large-map"
 RAW_DIR = os.path.join(REPO_ROOT, ".runtime", "monterey", "raw")
@@ -594,6 +595,178 @@ def extract_primary_loop(roads):
     return spawn, stations
 
 
+def unify_junction_elevations(roads, intersections):
+    """统一交叉路口高程并沿接路 12 米做余弦平滑过渡，消除路口接缝错台"""
+    # 建立空间哈希把 2.5m 内的道路交汇点归并到同一路口目标高程
+    buckets = defaultdict(list)
+    for ix in intersections:
+        px, py, pz = ix["pos"]
+        key = (int(round(px / 2.5)), int(round(pz / 2.5)))
+        buckets[key].append(py)
+    for rd in roads:
+        for p in rd["points"]:
+            key = (int(round(p[0] / 2.5)), int(round(p[2] / 2.5)))
+            if key in buckets:
+                buckets[key].append(p[1])
+
+    junction_y = {k: sum(v) / len(v) for k, v in buckets.items() if v}
+    # 回写 intersections
+    for ix in intersections:
+        px, py, pz = ix["pos"]
+        key = (int(round(px / 2.5)), int(round(pz / 2.5)))
+        if key in junction_y:
+            ix["pos"][1] = round(junction_y[key], 3)
+
+    # 沿每条道路对靠近路口 12m 的采样点做平滑过渡
+    BLEND_DIST = 12.0
+    for rd in roads:
+        pts = rd["points"]
+        n = len(pts)
+        if n < 2:
+            continue
+        # 找出该道路上落在路口里的锚点索引及目标高程
+        anchors = []
+        for idx, p in enumerate(pts):
+            key = (int(round(p[0] / 2.5)), int(round(p[2] / 2.5)))
+            if key in junction_y:
+                anchors.append((idx, junction_y[key]))
+        if not anchors:
+            continue
+        # 计算累计里程
+        cum = [0.0] * n
+        for i in range(1, n):
+            cum[i] = cum[i - 1] + math.hypot(pts[i][0] - pts[i - 1][0], pts[i][2] - pts[i - 1][2])
+        deltas = [0.0] * n
+        weights = [0.0] * n
+        for a_idx, target_y in anchors:
+            diff = target_y - pts[a_idx][1]
+            a_s = cum[a_idx]
+            for i in range(n):
+                d = abs(cum[i] - a_s)
+                if d <= BLEND_DIST:
+                    w = 0.5 * (1.0 + math.cos(math.pi * d / BLEND_DIST))
+                    deltas[i] += diff * w
+                    weights[i] += w
+        for i in range(n):
+            if weights[i] > 1e-4:
+                pts[i][1] = round(pts[i][1] + deltas[i] / max(1.0, weights[i]), 3)
+
+
+def imprint_roads_onto_terrain(terrain_grid, roads):
+    """
+    将真实道路高程平滑压印进 4m 统一高程网格，使街道、缓坡路肩与自然地形
+    共用同一张连续光滑表面（彻底消灭 18cm 悬空路面薄片台阶卡车陷阱！）。
+    """
+    ox, oz = terrain_grid["origin_xz"]
+    step = terrain_grid["step"]
+    nx, nz = terrain_grid["nx"], terrain_grid["nz"]
+    heights = terrain_grid["heights"]
+
+    # 为每个网格点收集最近的道路高程影响
+    best_dist = [[1e9] * nx for _ in range(nz)]
+    best_y = [[0.0] * nx for _ in range(nz)]
+    best_hw = [[3.5] * nx for _ in range(nz)]
+
+    SHOULDER_BLEND = 4.5
+    for rd in roads:
+        pts = rd["points"]
+        hw = rd["width"] * 0.5
+        pad = hw + SHOULDER_BLEND + step
+        for i in range(len(pts) - 1):
+            x0, y0, z0 = pts[i]
+            x1, y1, z1 = pts[i + 1]
+            dx, dz = x1 - x0, z1 - z0
+            seg_len2 = dx * dx + dz * dz
+            if seg_len2 < 1e-4:
+                continue
+            min_x = min(x0, x1) - pad
+            max_x = max(x0, x1) + pad
+            min_z = min(z0, z1) - pad
+            max_z = max(z0, z1) + pad
+            c0 = max(0, int(math.floor((min_x - ox) / step)))
+            c1 = min(nx - 1, int(math.ceil((max_x - ox) / step)))
+            r0 = max(0, int(math.floor((min_z - oz) / step)))
+            r1 = min(nz - 1, int(math.ceil((max_z - oz) / step)))
+            for r in range(r0, r1 + 1):
+                gz = oz + r * step
+                for c in range(c0, c1 + 1):
+                    gx = ox + c * step
+                    t = max(0.0, min(1.0, ((gx - x0) * dx + (gz - z0) * dz) / seg_len2))
+                    px = x0 + dx * t
+                    pz = z0 + dz * t
+                    dist = math.hypot(gx - px, gz - pz)
+                    edge_d = dist - hw
+                    if edge_d < best_dist[r][c]:
+                        best_dist[r][c] = edge_d
+                        best_y[r][c] = y0 + (y1 - y0) * t
+                        best_hw[r][c] = hw
+
+    # 平滑融合：路面内部完全贴合道路高程，路缘外 0~4.5m 平滑余弦过渡至自然地形
+    for r in range(nz):
+        for c in range(nx):
+            ed = best_dist[r][c]
+            if ed <= SHOULDER_BLEND:
+                road_h = best_y[r][c]
+                nat_h = heights[r][c]
+                if ed <= 0.6:
+                    heights[r][c] = round(road_h, 3)
+                else:
+                    u = (ed - 0.6) / (SHOULDER_BLEND - 0.6)
+                    w = 0.5 * (1.0 + math.cos(math.pi * u))
+                    heights[r][c] = round(road_h * w + nat_h * (1.0 - w), 3)
+
+
+def extract_land_polygons(terrain_grid, coastlines, sea_level: float = 0.25):
+    """优先由 OSM 海岸线闭合陆域。潮位与 DEM 垂直基准的差异只影响高程兜底。"""
+    ox, oz = terrain_grid["origin_xz"]
+    step = terrain_grid["step"]
+    nx, nz = terrain_grid["nx"], terrain_grid["nz"]
+    heights = terrain_grid["heights"]
+
+    extent = shapely_box(ox, oz, ox + (nx - 1) * step, oz + (nz - 1) * step)
+    shore = [LineString(points) for points in coastlines]
+    faces = list(polygonize(unary_union([extent.boundary] + [line.intersection(extent) for line in shore])))
+    if len(faces) > 1:
+        # OSM 规定沿海岸线行进时陆地在左侧。投影到向南增大的 Z 后，陆地落在平面右侧。
+        land_side = unary_union([line.offset_curve(-0.75).intersection(extent) for line in shore])
+        sea_side = unary_union([line.offset_curve(0.75).intersection(extent) for line in shore])
+        land = [face for face in faces if face.area >= 400.0
+                and face.intersection(land_side).length > face.intersection(sea_side).length]
+        if land:
+            return [[[round(x, 2), round(z, 2)] for x, z in polygon.simplify(0.75, preserve_topology=True).exterior.coords[:-1]]
+                    for polygon in land]
+
+    # 按 16m 采样格合并陆地（速度快且轮廓优雅自然）
+    stride = 4
+    cell = step * stride
+    boxes = []
+    for r in range(0, nz - stride, stride):
+        for c in range(0, nx - stride, stride):
+            h_avg = 0.25 * (
+                heights[r][c]
+                + heights[r][c + stride]
+                + heights[r + stride][c]
+                + heights[r + stride][c + stride]
+            )
+            if h_avg >= sea_level:
+                x0 = ox + c * step
+                z0 = oz + r * step
+                boxes.append(shapely_box(x0, z0, x0 + cell, z0 + cell))
+    if not boxes:
+        return []
+    merged = unary_union(boxes)
+    polys = [merged] if merged.geom_type == "Polygon" else list(merged.geoms)
+    result = []
+    for p in polys:
+        if p.area < 400.0:
+            continue
+        simp = p.simplify(6.0, preserve_topology=True)
+        coords = [[round(pt[0], 1), round(pt[1], 1)] for pt in list(simp.exterior.coords)[:-1]]
+        if len(coords) >= 3:
+            result.append(coords)
+    return result
+
+
 def main():
     os.makedirs(COMPILED_DIR, exist_ok=True)
     os.makedirs(GODOT_DATA_DIR, exist_ok=True)
@@ -619,11 +792,15 @@ def main():
     print("[GIS] 编译真实道路拓扑与坡度采样...")
     roads, signals, intersections = compile_roads(proj, osm_nodes, osm_ways, ov_segments, signal_nodes)
 
+    print("[GIS] 统一交叉路口高程并平滑 12m 接路坡度...")
+    unify_junction_elevations(roads, intersections)
+
     print("[GIS] 融合 Overture + OSM 建筑底面与真实高程...")
     buildings = compile_buildings(proj, ov_buildings, osm_nodes, osm_ways)
 
-    print("[GIS] 生成 4m 步长 USGS 1 米真实地形高程网格...")
+    print("[GIS] 生成 4m 步长 USGS 1 米真实地形高程网格并压印平滑路床...")
     terrain_grid = compile_terrain_grid(proj)
+    imprint_roads_onto_terrain(terrain_grid, roads)
 
     # 海岸线轮廓提取
     coastlines = []
@@ -638,6 +815,9 @@ def main():
                         pts.append([round(x, 2), round(z, 2)])
             if len(pts) >= 2:
                 coastlines.append(pts)
+
+    land_polygons = extract_land_polygons(terrain_grid, coastlines)
+    print(f"      已提取陆域多边形 {len(land_polygons)} 个（顶点总计 {sum(len(p) for p in land_polygons)}）")
 
     spawn, stations = extract_primary_loop(roads)
     chunk_counts = defaultdict(int)
@@ -700,6 +880,7 @@ def main():
         "signals": signals,
         "intersections": intersections,
         "coastlines": coastlines,
+        "land_polygons": land_polygons,
         "terrain": terrain_grid,
     }
     godot_out = os.path.join(GODOT_DATA_DIR, "monterey_world_data.json")

@@ -305,7 +305,7 @@ func _ready() -> void:
 		hud.set_map(world.routes, world.mainland.outline, world.mainland.east.outline,
 			world.mainland.inland.river, world.mainland.north.PONDS)
 	else:
-		hud.set_monterey_map(world.routes)
+		hud.set_monterey_map(world.routes, world.land_polygons, passenger_jobs.terminals)
 	hud.add_event_actions(cycle_event, activate_or_interact, retry_trial, toggle_ghost)
 	hud.add_career_actions(cycle_passenger_offer, start_workshop_navigation)
 	if legacy_world:

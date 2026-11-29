@@ -1,10 +1,13 @@
 extends Node3D
 
 const Traffic = preload("res://scripts/coast_traffic.gd")
+const TrafficArt = preload("res://scripts/regional_traffic_art.gd")
 const Paving = preload("res://assets/monterey/monterey_asphalt.gdshader")
 const Ocean = preload("res://assets/coast/ocean.gdshader")
 const TEXTURES := ["asphalt", "brick", "wood_siding", "concrete", "metal_roof", "stucco", "roof_tiles", "coastal_rock"]
 const CELL := 24.0
+const WALL_FINISHES := ["monterey_concrete", "monterey_wood_siding", "monterey_stucco", "monterey_brick",
+	"monterey_brick_warm", "monterey_stucco_ochre", "monterey_wood_blue", "monterey_door_wood"]
 const is_monterey := true
 
 class TrafficAdapter extends Traffic:
@@ -27,6 +30,7 @@ var terminals: Array[Dictionary] = []
 var bounds: Rect2
 var outline := PackedVector2Array()
 var coastlines: Array[PackedVector2Array] = []
+var land_polygons: Array[PackedVector2Array] = []
 var spawn_position := Vector3.ZERO
 var spawn_yaw := 0.0
 var loaded_chunks := 0
@@ -62,6 +66,14 @@ func _ready() -> void:
 	bounds = Rect2(_grid_origin, Vector2(_grid_size - Vector2i.ONE) * _grid_step)
 	outline = PackedVector2Array([bounds.position, Vector2(bounds.end.x, bounds.position.y),
 		bounds.end, Vector2(bounds.position.x, bounds.end.y)])
+	for source: Array in data.get("land_polygons", []):
+		var polygon := PackedVector2Array()
+		for point: Array in source:
+			polygon.append(Vector2(point[0], point[1]))
+		if polygon.size() >= 3:
+			land_polygons.append(polygon)
+	if land_polygons.is_empty():
+		land_polygons.append(outline)
 	for source: Array in data.coastlines:
 		var line := PackedVector2Array()
 		for point: Array in source:
@@ -80,6 +92,7 @@ func _ready() -> void:
 	for chunk: Dictionary in index.chunks:
 		_load_meshes(chunk.file, false)
 		loaded_chunks += 1
+	_build_parked_cars.call_deferred()
 	_build_sea()
 	if DisplayServer.get_name() != "headless":
 		_build_street_lights()
@@ -239,13 +252,8 @@ func _build_seam_deck() -> void:
 	deck.name = "MontereyRoadSeams"
 	deck.mesh = surface.commit()
 	deck.material_override = _materials["monterey_asphalt"]
+	deck.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(deck)
-	deck.create_trimesh_collision()
-	var body := deck.get_child(0) as StaticBody3D
-	var shape := (body.get_child(0) as CollisionShape3D).shape as ConcavePolygonShape3D
-	shape.backface_collision = true
-	body.collision_mask = 0
-	body.set_meta("loose_tire_surface", 0)
 
 func _junction_key(at: Vector3) -> Vector3i:
 	return Vector3i((at * 2.0).round())
@@ -295,15 +303,21 @@ func _height_grid(x: float, z: float) -> float:
 		lerpf(_grid[row + _grid_size.x], _grid[row + _grid_size.x + 1], fraction.x), fraction.y)
 
 func height_at(x: float, z: float) -> float:
-	var road := _road_sample(Vector3(x, 0.0, z))
-	return road.y if road.w <= 0.05 else _height_grid(x, z) - 0.16
+	return _height_grid(x, z)
 
 func surface_at(at: Vector3) -> String:
 	var edge := _road_sample(at).w
 	return "铺装路面" if edge <= 0.15 else ("砂石路肩" if edge < 2.5 else "海岸草坡")
 
 func outside_world(at: Vector3) -> bool:
-	return at.y < -3.0 or not bounds.grow(-3.0).has_point(Vector2(at.x, at.z))
+	var flat := Vector2(at.x, at.z)
+	if at.y < -3.0 or not bounds.grow(-3.0).has_point(flat):
+		return true
+	for polygon in land_polygons:
+		if Geometry2D.is_point_in_polygon(flat, polygon):
+			return false
+	# 保留沿海道路及路肩，避免 GIS 岸线与道路边界的小幅偏差触发复位。
+	return _road_sample(at).w > 2.5
 
 func region_name(at: Vector3) -> String:
 	return "Wave St 海湾高地" if at.y > 12.0 else "Monterey · Cannery Row"
@@ -383,6 +397,21 @@ func _prepare_materials() -> void:
 		if key == "metal_roof":
 			material.metallic = 0.55
 		_materials["monterey_" + key] = material
+	var variants := {
+		"brick_warm": ["brick", "#e3a78b"], "stucco_ochre": ["stucco", "#e7bd86"],
+		"wood_blue": ["wood_siding", "#729cac"], "door_wood": ["wood_siding", "#9a684b"],
+	}
+	for key: String in variants:
+		var variant: Array = variants[key]
+		var material := _materials["monterey_" + variant[0]].duplicate() as StandardMaterial3D
+		material.albedo_color = Color(variant[1])
+		_materials["monterey_" + key] = material
+	var markings := {"mark_white": "#dedbd0", "mark_yellow": "#c5a44a"}
+	for key: String in markings:
+		var finish := StandardMaterial3D.new()
+		finish.albedo_color = Color(markings[key])
+		finish.roughness = .85
+		_materials["monterey_" + key] = finish
 	_window = StandardMaterial3D.new()
 	_window.albedo_color = Color("#42545d")
 	_window.metallic = 0.48
@@ -406,14 +435,17 @@ func _load_meshes(path: String, base: bool) -> void:
 	add_child(scene)
 	for mesh: MeshInstance3D in scene.find_children("*", "MeshInstance3D", true, false):
 		var faces := PackedVector3Array()
-		var paved := String(mesh.name) == "MontereyRoads"
+		var drive_surface := base and mesh.name == &"MontereyDriveSurface"
+		if drive_surface:
+			mesh.hide()
+		elif base:
+			mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		for surface in mesh.mesh.get_surface_count():
 			var source := mesh.mesh.surface_get_material(surface)
 			var name_key := source.resource_name if source != null else ""
 			if _materials.has(name_key):
 				mesh.set_surface_override_material(surface, _materials[name_key])
-			if (paved and name_key != "monterey_asphalt") or (not base and name_key not in [
-					"monterey_concrete", "monterey_wood_siding", "monterey_stucco", "monterey_brick"]):
+			if not drive_surface and (base or name_key not in WALL_FINISHES):
 				continue
 			var arrays := mesh.mesh.surface_get_arrays(surface)
 			var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
@@ -427,20 +459,87 @@ func _load_meshes(path: String, base: bool) -> void:
 			var body := StaticBody3D.new()
 			var contact := CollisionShape3D.new()
 			var shape := ConcavePolygonShape3D.new()
-			shape.backface_collision = true
+			shape.backface_collision = not drive_surface
 			shape.set_faces(faces)
 			contact.shape = shape
 			body.name = "Roadbed" if base else "BuildingWalls"
 			body.collision_layer = 1
 			body.collision_mask = 0
-			if base:
-				body.set_meta("loose_tire_surface", 0 if paved else 1)
-			else:
+			if not base:
 				body.add_to_group("large_building")
 			body.add_child(contact)
 			mesh.add_child(body)
 		if not base:
 			_chunks.append(mesh)
+
+func _build_parked_cars() -> void:
+	var size := Vector3(1.78, 1.30, 4.48)
+	var box := BoxShape3D.new()
+	box.size = size
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = box
+	query.collision_mask = 1
+	var space := get_world_3d().direct_space_state
+	var sedan := TrafficArt.TRAFFIC_MODELS[0].instantiate()
+	var shell := (sedan.find_child("Shell", true, false) as MeshInstance3D)
+	var wheels := (sedan.find_child("DistantWheels", true, false) as MeshInstance3D)
+	var placed: Array[Vector3] = []
+	for route: Dictionary in routes:
+		if route.name != "Cannery Row" or route.width < 6.7:
+			continue
+		var path := TrafficArt.Network.Path.new(route.points)
+		for station in range(8, int(path.length) - 8, 7):
+			if placed.size() >= 12:
+				break
+			var center := path.sample(station)
+			var tangent := path.direction(station, 2.4).slide(Vector3.UP).normalized()
+			if tangent.is_zero_approx():
+				continue
+			var right := tangent.cross(Vector3.UP)
+			for side: float in [1.0, -1.0]:
+				var at := center + right * side * (float(route.width) * .5 + 2.25)
+				at.y = height_at(at.x, at.z)
+				if _parking_clear(at, tangent, right, placed):
+					var basis := Basis.looking_at(tangent * side)
+					query.transform = Transform3D(basis, at + Vector3.UP * .87)
+					if not space.intersect_shape(query, 1).is_empty():
+						continue
+					var body := StaticBody3D.new()
+					body.collision_mask = 0
+					body.transform = Transform3D(basis, at)
+					body.add_to_group("monterey_parked_car")
+					var collider := CollisionShape3D.new()
+					collider.shape = box
+					collider.position.y = .87
+					body.add_child(collider)
+					for source: MeshInstance3D in [shell, wheels]:
+						var part := MeshInstance3D.new()
+						part.mesh = source.mesh
+						part.visibility_range_end = 165.0
+						body.add_child(part)
+					add_child(body)
+					placed.append(at)
+					break
+	sedan.free()
+
+func _parking_clear(at: Vector3, tangent: Vector3, right: Vector3, placed: Array[Vector3]) -> bool:
+	if at.y < 1.0 or outside_world(at):
+		return false
+	for other: Vector3 in placed:
+		if other.distance_squared_to(at) < 22.0 ** 2:
+			return false
+	for station: Dictionary in terminals:
+		if at.distance_squared_to(station.at) < 11.0 ** 2:
+			return false
+	for junction: Dictionary in intersections:
+		if at.distance_squared_to(_point(junction.pos)) < 13.0 ** 2:
+			return false
+	for along: float in [-2.24, 0.0, 2.24]:
+		for across: float in [-1.04, 0.0, 1.04]:
+			var edge := at + tangent * along + right * across
+			if _road_sample(edge).w < .5 or absf(height_at(edge.x, edge.z) - at.y) > .24:
+				return false
+	return true
 
 func update_streaming(at: Vector3) -> void:
 	var flat := Vector2(at.x, at.z)
@@ -480,7 +579,7 @@ func _build_lighting() -> void:
 	add_child(world_environment)
 	var sun := DirectionalLight3D.new()
 	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 122.0
+	sun.directional_shadow_max_distance = 92.0
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	add_child(sun)
 

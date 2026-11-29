@@ -48,14 +48,20 @@ var _roads: Array[Dictionary] = []
 var _regions: Array = []
 var _contour_major := PackedVector2Array()
 var _contour_minor := PackedVector2Array()
+var _monterey := false
 
 func setup(world: Node3D) -> void:
 	_land.clear()
 	_lake.clear()
 	_river.clear()
+	_pans = []
 	_roads.clear()
-	if "is_monterey" in world:
+	_monterey = "is_monterey" in world
+	if _monterey:
 		area = world.bounds
+		_land.assign(world.land_polygons)
+		if _land.is_empty():
+			_land.append(world.outline)
 		_regions = [["Monterey · Cannery Row", Vector2.ZERO, 0.0]]
 		for route: Dictionary in world.routes:
 			_add_road(route.points, route.category == "arterial", false, false, false, false, route.category)
@@ -64,6 +70,7 @@ func setup(world: Node3D) -> void:
 			for at: Vector2 in coast:
 				line.append(Vector3(at.x, 0.0, at.y))
 			_add_road(line, false, false, false, false, false, "shore")
+		_build_contours(world)
 		return
 	_regions = REGIONS.duplicate()
 	area = ORIGINAL_AREA
@@ -183,15 +190,16 @@ func _draw() -> void:
 		draw_multiline(_project(_contour_minor), Color("#3b5650"), 1.0, true)
 	if _contour_major.size() > 1:
 		draw_multiline(_project(_contour_major), Color("#48695c"), 1.1, true)
-	var lake := _project(_lake)
-	draw_colored_polygon(lake, Color("#214650"))
-	lake.append(lake[0])
-	draw_polyline(lake, Color("#5c9395"), 1.15, true)
+	if _lake.size() >= 3:
+		var lake := _project(_lake)
+		draw_colored_polygon(lake, Color("#214650"))
+		lake.append(lake[0])
+		draw_polyline(lake, Color("#5c9395"), 1.15, true)
 	if _river.size() > 1:
 		draw_polyline(_project(_river), Color("#4c8088"), clampf(zoom*13.0, 1.6, 7.0), true)
 	for pan: Rect2 in _pans:
 		draw_rect(Rect2(screen(pan.position),pan.size*zoom),Color("#527877"))
-	if zoom > .55:
+	if not _monterey and zoom > .55:
 		var pad := Rect2(screen(Town.PAD.position),Town.PAD.size*zoom)
 		draw_rect(pad, Color("#3a5255"))
 		draw_rect(pad, Color("#8ebac3"),false,1.2)
@@ -200,8 +208,19 @@ func _draw() -> void:
 	_draw_guidance()
 	_draw_symbols()
 	_draw_route_markers()
+	if _monterey:
+		_draw_monterey_extent()
 	_draw_reference()
 	_draw_reticle()
+
+func _draw_monterey_extent() -> void:
+	# 遮住测绘边界以外的底图和道路，避免将场景外误画成海湾。
+	var extent := Rect2(screen(area.position), area.size * zoom).intersection(Rect2(Vector2.ZERO, size))
+	var unmapped := Color("#111e27")
+	draw_rect(Rect2(0.0, 0.0, size.x, extent.position.y), unmapped)
+	draw_rect(Rect2(0.0, extent.end.y, size.x, size.y - extent.end.y), unmapped)
+	draw_rect(Rect2(0.0, extent.position.y, extent.position.x, extent.size.y), unmapped)
+	draw_rect(Rect2(extent.end.x, extent.position.y, size.x - extent.end.x, extent.size.y), unmapped)
 
 func _draw_grid(visible_world: Rect2) -> void:
 	var step := 500 if zoom < .35 else (200 if zoom < .82 else 100)

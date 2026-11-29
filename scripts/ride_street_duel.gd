@@ -359,7 +359,7 @@ func _build_circuit() -> void:
 				continue
 			var score := lane.path.sample((lane.start + lane.gate) * .5).distance_to(origin) \
 				+ absf(length - 680.0) * .2 - minf(passing_length, 200.0) * .42
-			if score < best:
+			if score < best and _circuit_has_clearance(graph, cycle):
 				best = score
 				_circuit_lanes.clear()
 				_circuit_turns.clear()
@@ -387,6 +387,32 @@ func _build_circuit() -> void:
 	_circuit.closed = true
 	_circuit.width = 10.0
 	_circuit.lane_width = 0.0
+
+func _circuit_has_clearance(graph: Traffic.Network, cycle: Array[int]) -> bool:
+	# GIS 路网可通只能说明拓扑连通，还须按当前建筑和路床验证约战车身净空。
+	var points := PackedVector3Array()
+	for edge: int in cycle:
+		var turn := graph.turns[edge]
+		var lane := graph.lanes[turn.from_lane]
+		_append_track(points, lane.path, lane.start, lane.gate)
+		_append_track(points, turn.path, 0.0, turn.path.length)
+	var path := RoadPath.new(points)
+	var box := BoxShape3D.new()
+	box.size = Vector3(.82, .78, 2.11)
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = box
+	query.collision_mask = 1
+	var space := get_world_3d().direct_space_state
+	var station := 0.0
+	while station < path.length:
+		var at := path.sample(station)
+		if _world.surface_at(at) != "铺装路面":
+			return false
+		query.transform = Transform3D(Basis.looking_at(path.direction(station)), at + Vector3.UP * .68)
+		if not space.intersect_shape(query, 1).is_empty():
+			return false
+		station += .6
+	return true
 
 func _parallel_turn(from: int, to: int, legal: PackedByteArray) -> int:
 	var graph := _traffic.graph

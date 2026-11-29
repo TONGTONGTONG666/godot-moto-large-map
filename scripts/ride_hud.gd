@@ -62,6 +62,10 @@ var bonus_lost := false
 var _panel_finish := StyleBoxFlat.new()
 var regional_map := false
 var _monterey_map := false
+var _monterey_land: Array[PackedVector2Array] = []
+var _monterey_stations := PackedVector2Array()
+var _local_land: Array[PackedVector2Array] = []
+var _local_shore := PackedVector2Array()
 var _map_roads: Array[Dictionary] = []
 var _island_outline := PackedVector2Array()
 var _atlas_island := PackedVector2Array()
@@ -193,8 +197,13 @@ func add_supply_actions(cycle_route: Callable) -> void:
 	add_child(supply_buttons)
 	supply_option = add_action("↑ / F9  换路线",cycle_route,supply_buttons)
 
-func set_monterey_map(routes: Array[Dictionary]) -> void:
+func set_monterey_map(routes: Array[Dictionary], land: Array[PackedVector2Array], terminals: Array[Dictionary]) -> void:
 	_monterey_map = true
+	_monterey_land = land
+	_monterey_stations.clear()
+	for station: Dictionary in terminals:
+		_monterey_stations.append(Vector2(station.at.x, station.at.z))
+	_regional_cache_center = Vector2.INF
 	set_map(routes, PackedVector2Array(), PackedVector2Array(), PackedVector3Array(), [])
 
 func set_map(routes: Array[Dictionary], mainland: PackedVector2Array, east_outline: PackedVector2Array,
@@ -648,6 +657,8 @@ func _draw_regional_map(w: float, white: Color, muted: Color) -> void:
 		_regional_lines = [PackedVector2Array(), PackedVector2Array(), PackedVector2Array()]
 		var area := Rect2(center+LOCAL_MAP_FRAME.position/LOCAL_MAP_SCALE,
 			LOCAL_MAP_FRAME.size/LOCAL_MAP_SCALE)
+		if _monterey_map:
+			_cache_local_land(center)
 		for road: Dictionary in _regional_paths:
 			if not area.intersects(road.bounds):
 				continue
@@ -668,6 +679,12 @@ func _draw_regional_map(w: float, white: Color, muted: Color) -> void:
 					(b-center)*LOCAL_MAP_SCALE, LOCAL_MAP_FRAME))
 			var target: Vector3 = navigation.destination.at
 			_regional_destination = (Vector2(target.x,target.z)-center)*LOCAL_MAP_SCALE
+	if _monterey_map:
+		draw_rect(LOCAL_MAP_FRAME, Color("#1c3d4b"))
+		for land: PackedVector2Array in _local_land:
+			draw_colored_polygon(land, Color("#3c5549"))
+		if not _local_shore.is_empty():
+			draw_multiline(_local_shore, Color("#77acaa"), 1.0, true)
 	for index: int in _regional_lines.size():
 		if not _regional_lines[index].is_empty():
 			var tint: Color = [Color("#c9d9d6"), Color("#93adab"), Color("#c4a47f")][index]
@@ -677,6 +694,13 @@ func _draw_regional_map(w: float, white: Color, muted: Color) -> void:
 		draw_multiline(_regional_navigation, NAV_COLOR, 2.8, true)
 	if LOCAL_MAP_FRAME.has_point(_regional_destination):
 		draw_circle(_regional_destination, 4.2, NAV_COLOR, true, -1.0, true)
+	if _monterey_map:
+		for station: Vector2 in _monterey_stations:
+			var pin := (station-center)*LOCAL_MAP_SCALE
+			if LOCAL_MAP_FRAME.grow(-5.0).has_point(pin):
+				draw_circle(pin, 5.0, Color("#0b1620"))
+				draw_arc(pin, 3.5, 0.0, TAU, 6, NAV_COLOR, 1.7, true)
+				draw_circle(pin, 1.5, NAV_COLOR)
 	var marker := (map_position-center)*LOCAL_MAP_SCALE
 	draw_circle(marker,3.3,white)
 	draw_line(marker,marker+Vector2(-sin(map_yaw),-cos(map_yaw))*10,white,2,true)
@@ -684,6 +708,20 @@ func _draw_regional_map(w: float, white: Color, muted: Color) -> void:
 	words(Vector2(w-193,296), "青线 导航  /  View 大地图", 12, muted)
 	if navigation != null and navigation.active():
 		_draw_navigation_prompt(w, white, muted)
+
+func _cache_local_land(center: Vector2) -> void:
+	_local_land.clear()
+	_local_shore.clear()
+	var frame := PackedVector2Array([LOCAL_MAP_FRAME.position,
+		Vector2(LOCAL_MAP_FRAME.end.x, LOCAL_MAP_FRAME.position.y), LOCAL_MAP_FRAME.end,
+		Vector2(LOCAL_MAP_FRAME.position.x, LOCAL_MAP_FRAME.end.y)])
+	for polygon: PackedVector2Array in _monterey_land:
+		var projected := PackedVector2Array()
+		for at: Vector2 in polygon:
+			projected.append((at-center)*LOCAL_MAP_SCALE)
+		_local_land.append_array(Geometry2D.intersect_polygons(projected, frame))
+		for index in projected.size():
+			_local_shore.append_array(_clip_segment(projected[index - 1], projected[index], LOCAL_MAP_FRAME))
 
 func _draw_weather(white: Color, muted: Color) -> void:
 	if clock_text.is_empty():

@@ -106,7 +106,7 @@ func setup(world: Node3D, tour: Tour, town: Town, events: Events, speed_traps: S
 		var place := terminal.duplicate()
 		place.category = 5
 		place.minzoom = 0.0
-		place.hint = "骑进青色车位停稳后按 A 接客。行程里程决定车费。"
+		place.hint = "骑进青色车位停稳后按 A / F5 接客。行程里程决定车费。"
 		_add(place)
 		if str(place.get("job_kind", "")) == "depot":
 			_city_stations.append(place)
@@ -451,7 +451,7 @@ func _draw() -> void:
 		return
 	draw_rect(Rect2(Vector2.ZERO,size), BACKGROUND)
 	_buttons.clear()
-	_label(Vector2(25,57),"海岸公路地图",35,TEXT)
+	_label(Vector2(25,57),"蒙特雷湾地图" if is_instance_valid(_world) and "is_monterey" in _world else "海岸公路地图",35,TEXT)
 	_label(Vector2(27,85),"%d 个地点  ·  %d 座载客站" % [places.size(), _tally[5]],16,MUTED)
 	var header_x := size.x-552.0
 	_button(Rect2(header_x,42,35,36),"‹",func(): _cycle_filter(-1))

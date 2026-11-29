@@ -2,20 +2,21 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://c0ti4520i7dtc"
-path="res://.godot/imported/roof_tiles_rough.jpg-77e3efa42f0a76e656983679fbfafde6.ctex"
+uid="uid://bmqgalr5q6b14"
+path.s3tc="res://.godot/imported/roof_tiles_rough.jpg-77e3efa42f0a76e656983679fbfafde6.s3tc.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc"],
+"vram_texture": true
 }
 
 [deps]
 
 source_file="res://assets/monterey/textures/roof_tiles/roof_tiles_rough.jpg"
-dest_files=["res://.godot/imported/roof_tiles_rough.jpg-77e3efa42f0a76e656983679fbfafde6.ctex"]
+dest_files=["res://.godot/imported/roof_tiles_rough.jpg-77e3efa42f0a76e656983679fbfafde6.s3tc.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/lossy_quality=0.7
 compress/uastc_level=0
@@ -23,7 +24,7 @@ compress/rdo_quality_loss=0.0
 compress/hdr_compression=1
 compress/normal_map=0
 compress/channel_pack=0
-mipmaps/generate=false
+mipmaps/generate=true
 mipmaps/limit=-1
 roughness/mode=0
 roughness/src_normal=""
