@@ -4,6 +4,7 @@ extends Node3D
 const Network = preload("res://scripts/regional_traffic_network.gd")
 const Art = preload("res://scripts/regional_traffic_art.gd")
 const MAX_CARS := 34
+const GIS_LOOP_CARS := 24
 const MAX_PEOPLE := 16
 const MAX_SIGNALS := 12
 const MAX_LIMIT_SIGNS := 16
@@ -43,6 +44,8 @@ class Car:
 	var reaction := 1.12
 	var clearance := MIN_GAP
 	var passing := false
+	var cycle_home := -1
+	var cycle_departure := -1
 
 class Walker:
 	var rig: Art.Person
@@ -85,6 +88,7 @@ var _clock := 0.0
 var _refresh_in := 0.0
 var _last_rider := Vector3.INF
 var _gis := false
+var _loop_traffic := false
 var _next_id := 1
 var _rivals: Array[Car] = []
 var _lane_snapshot: Dictionary = {}
@@ -99,6 +103,7 @@ func configure(network: Dictionary, world: Node3D = null) -> void:
 	_junction_cache.clear()
 	_ground_height = Callable(world, &"height_at") if world != null else Callable()
 	_gis = bool(network.get("gis", false))
+	_loop_traffic = _gis and world != null and "is_monterey" in world
 	_sweep.size = Vector3(.76, .72, 2.05)
 	graph = Network.new(network)
 	# 路口标线和灯架随路网固定，在加载时生成，骑行时只切换显示和灯相。
@@ -507,7 +512,13 @@ func _step_car(car: Car, rider: Vector3, delta: float) -> float:
 	return travel
 
 func _next_turn(car: Car) -> int:
-	return _choose_turn(car.lane) if car.rig != null else car.route.get(car.lane, -1)
+	if car.rig == null:
+		return car.route.get(car.lane, -1)
+	if car.cycle_home >= 0:
+		if car.lane == car.cycle_home:
+			return car.cycle_departure
+		return graph.return_route(car.cycle_home).get(car.lane, -1)
+	return _choose_turn(car.lane)
 
 func _follow_snapshot(car: Car, lane: int, station: float) -> Vector2:
 	for row: Dictionary in _lane_snapshot.get(lane, []):
@@ -682,7 +693,14 @@ func _paths_conflict(first: int, second: int) -> bool:
 	return _turn_conflicts[key]
 
 func _choose_turn(index: int) -> int:
-	var choices := graph.lanes[index].turns
+	var lane := graph.lanes[index]
+	var choices := lane.turns
+	if _loop_traffic:
+		choices = []
+		for edge: int in lane.turns:
+			var target := graph.lanes[graph.turns[edge].to_lane]
+			if target.in_cycle or (not lane.in_cycle and target.can_reach_cycle):
+				choices.append(edge)
 	if choices.is_empty():
 		return -1
 	var total := 0.0
@@ -826,9 +844,12 @@ func _live_phase(index: int) -> Vector3i:
 	return Vector3i(Lamp.RED, Lamp.RED, phase.z) if _crossers.has(index) else phase
 
 func _stream(rider: Vector3, first_scan: bool) -> void:
+	var looping := 0
 	for i in range(_cars.size() - 1, -1, -1):
 		var car := _cars[i]
-		if not (_gis and (car.in_turn or car.release_at >= 0.0)) \
+		if car.cycle_home >= 0:
+			looping += 1
+		elif not (_loop_traffic and graph.lanes[car.lane].in_cycle) and not (_gis and (car.in_turn or car.release_at >= 0.0)) \
 				and not _near(car.rig.body.global_position, rider, CAR_RADIUS + 60.0, 62.0):
 			_retire_car(i)
 	for i in range(_people.size() - 1, -1, -1):
@@ -837,6 +858,7 @@ func _stream(rider: Vector3, first_scan: bool) -> void:
 	var cell := graph.cell_at(rider)
 	var camera := get_viewport().get_camera_3d()
 	var cars_to_spawn: Array[Network.Spawn] = []
+	var loop_slots: Array[Network.Spawn] = []
 	var people_to_spawn: Array[Network.Spawn] = []
 	var signals: Array[int] = []
 	var signs: Array[int] = []
@@ -846,11 +868,17 @@ func _stream(rider: Vector3, first_scan: bool) -> void:
 			if bucket == null:
 				continue
 			for slot: Network.Spawn in bucket.cars:
+				var lane := graph.lanes[slot.track]
+				if _loop_traffic and not lane.can_reach_cycle:
+					continue
 				var distance := Network.planar(slot.at - rider).length_squared()
 				var radius := CAR_RADIUS * (.77 if graph.lanes[slot.track].urban else 1.0)
 				if distance >= 50.0 ** 2 and distance <= radius ** 2 and absf(slot.at.y - rider.y) < 44.0 \
 						and not Art.in_near_view(camera, slot.at, distance):
-					cars_to_spawn.append(slot)
+					if _loop_traffic and lane.in_cycle:
+						loop_slots.append(slot)
+					else:
+						cars_to_spawn.append(slot)
 			for slot: Network.Spawn in bucket.people:
 				if _near(slot.at, rider, PEOPLE_RADIUS, 25.0) and Network.planar(slot.at - rider).length_squared() >= 24.0 ** 2:
 					people_to_spawn.append(slot)
@@ -863,6 +891,16 @@ func _stream(rider: Vector3, first_scan: bool) -> void:
 	_stream_fixtures(rider, signals, signs)
 	var car_budget := mini((9 if first_scan else 3), MAX_CARS - _cars.size())
 	var people_budget := mini((6 if first_scan else 2), MAX_PEOPLE - _people.size())
+	for attempt in range(mini(loop_slots.size(), car_budget * 14)):
+		if car_budget <= 0 or looping >= GIS_LOOP_CARS:
+			break
+		var slot := _sample_slot(loop_slots, rider)
+		if _spawn_car(slot, true):
+			looping += 1
+			car_budget -= 1
+	if _loop_traffic:
+		cars_to_spawn.append_array(loop_slots)
+		car_budget = mini(car_budget, MAX_CARS - GIS_LOOP_CARS - (_cars.size() - looping))
 	for attempt in range(mini(cars_to_spawn.size(), car_budget * 11)):
 		if car_budget <= 0 or cars_to_spawn.is_empty():
 			break
@@ -888,7 +926,7 @@ func _sample_slot(slots: Array[Network.Spawn], rider: Vector3) -> Network.Spawn:
 	slots.pop_back()
 	return result
 
-func _spawn_car(slot: Network.Spawn) -> bool:
+func _spawn_car(slot: Network.Spawn, resident := false) -> bool:
 	var lane := graph.lanes[slot.track]
 	var spacing := 18.0 if lane.urban else 29.0
 	for other: Car in _cars:
@@ -914,6 +952,9 @@ func _spawn_car(slot: Network.Spawn) -> bool:
 	car.pace = _rng.randf_range(.79, .995)
 	car.speed = lane.speed * car.pace * _rng.randf_range(.70, .95)
 	car.turn = _choose_turn(car.lane)
+	if resident:
+		car.cycle_home = car.lane
+		car.cycle_departure = car.turn
 	car.rig.reset_visuals()
 	_place_car(car)
 	car.rig.body.reset_physics_interpolation()

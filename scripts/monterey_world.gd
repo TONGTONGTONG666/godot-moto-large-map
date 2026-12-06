@@ -4,10 +4,14 @@ const Traffic = preload("res://scripts/coast_traffic.gd")
 const TrafficArt = preload("res://scripts/regional_traffic_art.gd")
 const Paving = preload("res://assets/monterey/monterey_asphalt.gdshader")
 const Ocean = preload("res://assets/coast/ocean.gdshader")
+const WindowInterior = preload("res://assets/monterey/monterey_window.gdshader")
+const SignLightbox = preload("res://assets/monterey/monterey_sign_lightbox.gdshader")
+const STREET_NAMES := ["Cannery Row", "Wave Street", "Wave St", "Foam Street", "Foam St"]
 const TEXTURES := ["asphalt", "brick", "wood_siding", "concrete", "metal_roof", "stucco", "roof_tiles", "coastal_rock"]
 const CELL := 24.0
 const WALL_FINISHES := ["monterey_concrete", "monterey_wood_siding", "monterey_stucco", "monterey_brick",
-	"monterey_brick_warm", "monterey_stucco_ochre", "monterey_wood_blue", "monterey_door_wood"]
+	"monterey_brick_warm", "monterey_stucco_ochre", "monterey_wood_blue", "monterey_door_wood",
+	"monterey_stone_plinth"]
 const is_monterey := true
 
 class TrafficAdapter extends Traffic:
@@ -43,13 +47,22 @@ var _grid_origin: Vector2
 var _grid_step: float
 var _road_cells: Dictionary = {}
 var _materials: Dictionary[String, Material] = {}
-var _window: StandardMaterial3D
+var _windows: Array[ShaderMaterial] = []
+var _paver: StandardMaterial3D
+var _sign: ShaderMaterial
+var _neon: StandardMaterial3D
+var _clay: StandardMaterial3D
 var _lamp_glass: StandardMaterial3D
+var _lamp_sites := PackedVector3Array()
+var _street_sites := PackedVector3Array()
+var street_tree_count := 0
+var shore_prop_count := 0
 var _chunks: Array[MeshInstance3D] = []
 var _probes: Array[ReflectionProbe] = []
 var _lamps: Array[SpotLight3D] = []
 var _sea: ShaderMaterial
 var _night := -1.0
+var _fixture_preset := -1
 var _probe_revision := 0
 var _last_stream := Vector2.INF
 var _road_seams: Array[Dictionary] = []
@@ -90,14 +103,14 @@ func _ready() -> void:
 	_load_meshes(index.base_glb, true)
 	_build_seam_deck()
 	for chunk: Dictionary in index.chunks:
-		_load_meshes(chunk.file, false)
-		loaded_chunks += 1
+		var landmark: bool = chunk.id == "landmarks"
+		_load_meshes(chunk.file, false, landmark)
+		if not landmark:
+			loaded_chunks += 1
 	_build_parked_cars.call_deferred()
 	_build_sea()
 	if DisplayServer.get_name() != "headless":
-		_build_street_lights()
-		_build_shore_detail()
-		_build_street_trees.call_deferred()
+		_build_streetscape.call_deferred()
 	if local_probes_enabled():
 		var center := Vector3(106.29, height_at(106.29, 154.71), 154.71)
 		for station: Vector3 in [spawn_position, center, terminals[1].at]:
@@ -412,15 +425,7 @@ func _prepare_materials() -> void:
 		finish.albedo_color = Color(markings[key])
 		finish.roughness = .85
 		_materials["monterey_" + key] = finish
-	_window = StandardMaterial3D.new()
-	_window.albedo_color = Color("#42545d")
-	_window.metallic = 0.48
-	_window.roughness = 0.2
-	_window.emission_enabled = true
-	_window.emission = Color("#ffb86a")
-	_materials["monterey_window_warm"] = _window
-	var glass := _window.duplicate() as StandardMaterial3D
-	glass.emission_enabled = false
+	var glass := _finish("#42545d", .20, .48)
 	_materials["monterey_window_glass"] = glass
 	var finishes := {"awning_navy": "#293e56", "awning_burgundy": "#65343b",
 		"awning_forest": "#334c3d", "signboard": "#73513c"}
@@ -429,8 +434,46 @@ func _prepare_materials() -> void:
 		finish.albedo_color = Color(finishes[key])
 		finish.roughness = 0.87
 		_materials["monterey_" + key] = finish
+	for slot: String in ["monterey_storefront_glass", "monterey_upper_window"]:
+		var window := ShaderMaterial.new()
+		window.shader = WindowInterior
+		window.set_shader_parameter("retail", float(slot == "monterey_storefront_glass"))
+		_windows.append(window)
+		_materials[slot] = window
+	_materials["monterey_window_warm"] = _windows[1]
+	_paver = _finish("#c6bbac", .74)
+	_paver.albedo_texture = load("res://assets/monterey/textures/paver/paver_diff.png")
+	_paver.normal_enabled = true
+	_paver.normal_texture = load("res://assets/monterey/textures/paver/paver_nor.png")
+	_paver.roughness_texture = load("res://assets/monterey/textures/paver/paver_rough.png")
+	_paver.normal_scale = .48
+	_materials["monterey_sidewalk_paver"] = _paver
+	var plinth := _materials["monterey_brick"].duplicate() as StandardMaterial3D
+	plinth.albedo_color = Color("#938478")
+	plinth.uv1_scale = Vector3.ONE * 1.9
+	_materials["monterey_stone_plinth"] = plinth
+	_materials["monterey_trim_dark"] = _finish("#414641", .46, .68)
+	_sign = ShaderMaterial.new()
+	_sign.shader = SignLightbox
+	_sign.set_shader_parameter("atlas", load("res://assets/monterey/textures/signs/signboard_atlas.png"))
+	_sign.set_shader_parameter("emissive_mask", load("res://assets/monterey/textures/signs/signboard_emissive.png"))
+	_materials["monterey_sign_lightbox"] = _sign
+	_neon = _finish("#e6b579", .27, .22)
+	_neon.emission_enabled = true
+	_neon.emission = Color("#ffbb67")
+	_neon.emission_energy_multiplier = .3
+	_materials["monterey_neon_arch"] = _neon
+	if OS.get_cmdline_user_args().has("--monterey-clay"):
+		_clay = _finish("#cfc9be", .85)
 
-func _load_meshes(path: String, base: bool) -> void:
+func _finish(tint: String, roughness: float, metallic := 0.0) -> StandardMaterial3D:
+	var finish := StandardMaterial3D.new()
+	finish.albedo_color = Color(tint)
+	finish.roughness = roughness
+	finish.metallic = metallic
+	return finish
+
+func _load_meshes(path: String, base: bool, landmark := false) -> void:
 	var scene := (load(path) as PackedScene).instantiate()
 	add_child(scene)
 	for mesh: MeshInstance3D in scene.find_children("*", "MeshInstance3D", true, false):
@@ -445,7 +488,8 @@ func _load_meshes(path: String, base: bool) -> void:
 			var name_key := source.resource_name if source != null else ""
 			if _materials.has(name_key):
 				mesh.set_surface_override_material(surface, _materials[name_key])
-			if not drive_surface and (base or name_key not in WALL_FINISHES):
+			var wall := not base and (name_key in WALL_FINISHES or (landmark and name_key == "monterey_trim_dark"))
+			if not drive_surface and not wall:
 				continue
 			var arrays := mesh.mesh.surface_get_arrays(surface)
 			var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
@@ -470,6 +514,9 @@ func _load_meshes(path: String, base: bool) -> void:
 			body.add_child(contact)
 			mesh.add_child(body)
 		if not base:
+			if _clay != null:
+				mesh.material_override = _clay
+			mesh.lod_bias = .65
 			_chunks.append(mesh)
 
 func _build_parked_cars() -> void:
@@ -548,7 +595,9 @@ func update_streaming(at: Vector3) -> void:
 	_last_stream = flat
 	for chunk: MeshInstance3D in _chunks:
 		var box := chunk.global_transform * chunk.get_aabb()
-		chunk.visible = box.grow(410.0).has_point(at)
+		chunk.visible = box.grow(235.0).has_point(at)
+		chunk.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if box.grow(92.0).has_point(at) \
+			else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_update_lamps(at)
 
 func weather_surface_materials() -> Array[ShaderMaterial]:
@@ -606,132 +655,305 @@ func _build_sea() -> void:
 	mesh.material_override = _sea
 	add_child(mesh)
 
+func _build_streetscape() -> void:
+	_build_street_lights()
+	_build_street_trees()
+	_build_shore_detail()
+	set_night_level(maxf(_night, 0.0))
+
+func _street_layout(spacing: float, offset: float, radius: float, stagger: float) -> Array[Transform3D]:
+	var poses: Array[Transform3D] = []
+	var positions := PackedVector3Array()
+	for road: Dictionary in routes:
+		if road.name not in STREET_NAMES:
+			continue
+		var path := TrafficArt.Network.Path.new(road.points)
+		for side: float in [-1.0, 1.0]:
+			var station := 3.5 + stagger + (spacing * .35 if side > 0.0 else 0.0)
+			while station < path.length - 2.0:
+				var center := path.sample(station)
+				var direction := path.direction(station).slide(Vector3.UP).normalized()
+				station += spacing
+				if direction.is_zero_approx():
+					continue
+				var outward := direction.cross(Vector3.UP) * side
+				var at: Vector3 = center + outward * (float(road.width) * .5 + offset)
+				at.y = height_at(at.x, at.z)
+				if not _prop_clear(at, radius, positions, spacing * .65, 6.3):
+					continue
+				var start := Vector3(center.x, at.y + .7, center.z) + outward * float(road.width) * .5
+				var ray := PhysicsRayQueryParameters3D.create(start, at + outward * radius + Vector3.UP * .7, 1)
+				if not get_world_3d().direct_space_state.intersect_ray(ray).is_empty():
+					continue
+				positions.append(at)
+				poses.append(Transform3D(Basis.looking_at(direction * side), at + Vector3.UP * .07))
+	return poses
+
+func _prop_clear(at: Vector3, radius: float, occupied: PackedVector3Array,
+		spacing: float, junction_distance: float) -> bool:
+	if at.y <= .66 or outside_world(at) or _road_sample(at).w < radius + .16:
+		return false
+	for station: Dictionary in terminals:
+		if station.at.distance_squared_to(at) < 7.5 ** 2:
+			return false
+	for junction: Dictionary in intersections:
+		if _point(junction.pos).distance_squared_to(at) < junction_distance ** 2:
+			return false
+	for point: Vector3 in occupied:
+		if point.distance_squared_to(at) < spacing ** 2:
+			return false
+	var shape := BoxShape3D.new()
+	shape.size = Vector3(radius * 2.0, 2.1, radius * 2.0)
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = shape
+	query.collision_mask = 1
+	query.transform.origin = at + Vector3.UP * 1.22
+	return get_world_3d().direct_space_state.intersect_shape(query, 1).is_empty()
+
 func _build_street_lights() -> void:
-	var metal := StandardMaterial3D.new()
-	metal.albedo_color = Color("#333b37")
-	metal.metallic = 0.56
+	var metal := _finish("#343b36", .42, .62)
 	_lamp_glass = StandardMaterial3D.new()
-	_lamp_glass.albedo_color = Color("#f1d3aa")
+	_lamp_glass.albedo_color = Color("#ecd8b9")
 	_lamp_glass.emission_enabled = true
 	_lamp_glass.emission = Color("#ffb25e")
 	var pole := CylinderMesh.new()
-	pole.height = 4.6
-	pole.bottom_radius = 0.083
-	pole.top_radius = 0.043
+	pole.height = 3.9
+	pole.bottom_radius = .105
+	pole.top_radius = .047
 	pole.radial_segments = 8
 	pole.material = metal
+	var base := CylinderMesh.new()
+	base.height = .62
+	base.bottom_radius = .225
+	base.top_radius = .14
+	base.radial_segments = 10
+	base.material = metal
+	var arm := TorusMesh.new()
+	arm.inner_radius = .21
+	arm.outer_radius = .29
+	arm.rings = 10
+	arm.ring_segments = 6
+	arm.material = metal
 	var lens := SphereMesh.new()
-	lens.radius = 0.23
-	lens.height = 0.24
+	lens.radius = .205
+	lens.height = .41
 	lens.radial_segments = 10
-	lens.rings = 4
+	lens.rings = 5
 	lens.material = _lamp_glass
-	var placed: Array[Vector3] = []
-	for road: Dictionary in routes:
-		if road.name not in ["Cannery Row", "Wave Street", "Wave St"]:
-			continue
-		var points: PackedVector3Array = road.points
-		for sample in range(1, points.size()):
-			var direction := (points[sample] - points[sample - 1]).slide(Vector3.UP).normalized()
-			var at: Vector3 = points[sample] + direction.cross(Vector3.UP) * (road.width * 0.5 + 0.85)
-			if placed.any(func(point: Vector3) -> bool: return point.distance_squared_to(at) < 28.0 ** 2):
-				continue
-			at.y = height_at(at.x, at.z)
-			placed.append(at)
-			var post := MeshInstance3D.new()
-			post.mesh = pole
-			post.position = at + Vector3.UP * 2.3
-			add_child(post)
-			var cap := MeshInstance3D.new()
-			cap.mesh = lens
-			cap.position = at + Vector3.UP * 4.58
-			add_child(cap)
-			var lamp := SpotLight3D.new()
-			lamp.position = cap.position
-			lamp.rotation.x = -PI * 0.5
-			lamp.spot_angle = 59.0
-			lamp.spot_range = 21.0
-			lamp.light_color = Color("#ffcb91")
-			lamp.light_energy = 0.0
-			lamp.hide()
-			add_child(lamp)
-			_lamps.append(lamp)
+	var layout := _street_layout(22.0, 1.07, .24, 0.0)
+	var columns: Array[Transform3D] = []
+	var feet: Array[Transform3D] = []
+	var arms: Array[Transform3D] = []
+	var globes: Array[Transform3D] = []
+	for pose: Transform3D in layout:
+		_lamp_sites.append(pose.origin + Vector3.UP * 3.9)
+		_street_sites.append(pose.origin)
+		columns.append(pose.translated_local(Vector3.UP * 1.95))
+		feet.append(pose.translated_local(Vector3.UP * .31))
+		globes.append(pose.translated_local(Vector3.UP * 4.08))
+		for side: float in [-1.0, 1.0]:
+			arms.append(pose * Transform3D(Basis(Vector3.RIGHT, PI * .5), Vector3(.26 * side, 3.55, 0)))
+			globes.append(pose.translated_local(Vector3(.52 * side, 3.81, 0)))
+	_batch_props("LampColumn", pole, columns, 210.0)
+	_batch_props("LampBase", base, feet, 210.0)
+	_batch_props("LampArm", arm, arms, 210.0)
+	_batch_props("LampGlobe", lens, globes, 210.0)
+	for index in 4:
+		var lamp := SpotLight3D.new()
+		lamp.rotation.x = -PI * .5
+		lamp.spot_angle = 57.0
+		lamp.spot_range = 16.0
+		lamp.light_color = Color("#ffd4a2")
+		lamp.light_energy = 2.4 * maxf(_night, 0.0)
+		lamp.hide()
+		add_child(lamp)
+		_lamps.append(lamp)
+	_update_lamps(Vector3(_last_stream.x, 0.0, _last_stream.y))
 
 func _build_shore_detail() -> void:
-	var tree := preload("res://assets/environment/island_tree_ride.scn")
-	var rock := preload("res://assets/environment/coast_rocks_01.glb")
-	var planted: Array[Vector3] = []
-	for line: PackedVector2Array in coastlines:
-		for index in range(1, line.size(), 5):
-			var point := line[index]
-			var at := Vector3(point.x, height_at(point.x, point.y), point.y)
-			if at.distance_squared_to(spawn_position) > 330.0 ** 2 or _road_sample(at).w < 4.0 \
-					or planted.any(func(prior: Vector3) -> bool: return prior.distance_squared_to(at) < 15.0 ** 2):
-				continue
-			var use_tree := at.y > 1.2 and index % 3 != 1
-			var prop := (tree if use_tree else rock).instantiate() as Node3D
-			prop.position = at
-			prop.scale = Vector3.ONE * (0.66 if use_tree else 0.47)
-			prop.rotation.y = index * 1.67
-			add_child(prop)
-			planted.append(at)
-			if planted.size() >= 24:
-				return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 17403
+	var positions := PackedVector3Array()
+	var trees: Array[Transform3D] = []
+	var bushes: Array[Transform3D] = []
+	var rocks: Array[Transform3D] = []
+	var candidates: Array[Vector2] = []
+	var center := Vector2(spawn_position.x, spawn_position.z)
+	var waterfront := Rect2(center - Vector2.ONE * 90.0, Vector2.ONE * 180.0)
+	for row in range(-6, 7):
+		for column in range(-6, 7):
+			candidates.append(center + Vector2(column * 14.0 + rng.randf_range(-3.0, 3.0),
+				row * 14.0 + rng.randf_range(-3.0, 3.0)))
+	var outer: Array[Vector2] = []
+	for row in range(-20, 21):
+		for column in range(-20, 21):
+			var flat := Vector2(column * 24.0 + rng.randf_range(-8.0, 8.0), row * 24.0 + rng.randf_range(-8.0, 8.0))
+			if not waterfront.has_point(flat):
+				outer.append(flat)
+	for index in range(outer.size() - 1, 0, -1):
+		var swap := rng.randi_range(0, index)
+		var point := outer[index]
+		outer[index] = outer[swap]
+		outer[swap] = point
+	candidates.append_array(outer)
+	for flat: Vector2 in candidates:
+		if positions.size() >= 192:
+			break
+		var at := Vector3(flat.x, height_at(flat.x, flat.y), flat.y)
+		if at.y < 1.0 or absf(at.x) + absf(at.z) > 790.0 \
+				or not _prop_clear(at, 1.6, _street_sites, 5.5, 9.0):
+			continue
+		var ray := PhysicsRayQueryParameters3D.create(at + Vector3.UP * 70.0, at + Vector3.UP * .25, 1)
+		if not get_world_3d().direct_space_state.intersect_ray(ray).is_empty():
+			continue
+		var selection := rng.randf()
+		var scale := rng.randf_range(.37, .62)
+		var pose := Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * scale), at)
+		var group := rocks if selection < .18 else (bushes if selection < .47 else trees)
+		group.append(pose)
+		positions.append(at)
+	shore_prop_count = positions.size()
+	_batch_scene("SlopeTree", preload("res://assets/environment/island_tree_ride.scn"), trees, 175.0)
+	_batch_scene("SlopeShrub", preload("res://assets/environment/wild_rooibos_bush.glb"), bushes, 105.0)
+	_batch_scene("SlopeRock", preload("res://assets/environment/coast_rocks_01.glb"), rocks, 125.0)
 
 func _build_street_trees() -> void:
-	var scene := preload("res://assets/environment/island_tree_ride.scn")
-	var planted: Array[Vector3] = []
-	var space := get_world_3d().direct_space_state
-	for route: Dictionary in routes:
-		if route.name != "Cannery Row":
+	var trees: Array[Transform3D] = []
+	var beds: Array[Transform3D] = []
+	var tree_sites := _street_layout(13.5, 1.74, .59, 3.9)
+	# 以核心街区为中心分配树池配额，避免 GIS 的道路顺序耗尽近街名额。
+	tree_sites.sort_custom(func(first: Transform3D, second: Transform3D) -> bool:
+		return first.origin.distance_squared_to(spawn_position) < second.origin.distance_squared_to(spawn_position))
+	for pose: Transform3D in tree_sites:
+		if beds.size() >= 84:
+			break
+		if not _prop_clear(pose.origin, .59, _street_sites, 2.4, 6.3):
 			continue
-		var points: PackedVector3Array = route.points
-		for index in range(2, points.size() - 2, 3):
-			var center := points[index]
-			var tangent := (points[index + 1] - points[index - 1]).slide(Vector3.UP).normalized()
-			for side: float in [-1.0, 1.0]:
-				var edge := tangent.cross(Vector3.UP) * side
-				var at: Vector3 = center + edge * (route.width * 0.5 + 3.25)
-				at.y = _height_grid(at.x, at.z)
-				if at.distance_squared_to(spawn_position) > 310.0 ** 2 or at.y < 2.0 or _road_sample(at).w < 2.6:
-					continue
-				if planted.any(func(prior: Vector3) -> bool: return prior.distance_squared_to(at) < 21.0 ** 2) \
-						or terminals.any(func(station: Dictionary) -> bool: return at.distance_squared_to(station.at) < 9.0 ** 2):
-					continue
-				# 从人行道向外扫过树干位置，避免把树种进外墙或商铺入口。
-				var query := PhysicsRayQueryParameters3D.create(center + edge * route.width * .5 + Vector3.UP * 1.3,
-					at + edge * 1.2 + Vector3.UP * 1.3, 1)
-				var hit := space.intersect_ray(query)
-				if not hit.is_empty() and hit.collider.is_in_group("large_building"):
-					continue
-				var tree := scene.instantiate() as Node3D
-				tree.position = at
-				tree.scale = Vector3.ONE * 0.53
-				tree.rotation.y = index * 1.67
-				tree.add_to_group("monterey_street_tree")
-				add_child(tree)
-				planted.append(at)
-				if planted.size() >= 10:
-					return
+		_street_sites.append(pose.origin)
+		beds.append(pose)
+		var size := .57 + .09 * sin(float(beds.size()) * 1.29)
+		trees.append(Transform3D(Basis(Vector3.UP, float(beds.size()) * 1.67).scaled(Vector3.ONE * size),
+			pose.origin + Vector3.UP * .12))
+	street_tree_count = trees.size()
+	_batch_scene("StreetTree", preload("res://assets/environment/island_tree_ride.scn"), trees, 185.0)
+	var stone: Material = _materials["monterey_stone_plinth"]
+	_box_batch("TreeBed", Vector3(1.15, .18, 1.15), Vector3.UP * .09, stone, beds)
+	_box_batch("TreeSoil", Vector3(.96, .035, .96), Vector3.UP * .175, _finish("#51443b", .98), beds)
+	var benches: Array[Transform3D] = []
+	var planters: Array[Transform3D] = []
+	for pose: Transform3D in _street_layout(33.0, 1.71, .77, 8.1):
+		if not _prop_clear(pose.origin, .77, _street_sites, 2.7, 7.6):
+			continue
+		_street_sites.append(pose.origin)
+		if (benches.size() + planters.size()) % 3 == 2:
+			planters.append(pose)
+		else:
+			benches.append(pose)
+	var wood := _finish("#805d41", .76)
+	var iron: Material = _materials["monterey_trim_dark"]
+	_box_batch("BenchSeat", Vector3(.43, .08, 1.46), Vector3.UP * .45, wood, benches)
+	_box_batch("BenchBack", Vector3(.055, .31, 1.48), Vector3(.20, .66, 0), wood, benches)
+	for side: float in [-1.0, 1.0]:
+		_box_batch("BenchLeg", Vector3(.37, .44, .10), Vector3(0, .22, .55 * side), iron, benches)
+	_box_batch("Planter", Vector3(.63, .39, 1.25), Vector3.UP * .20, stone, planters)
+	var foliage: Array[Transform3D] = []
+	for pose: Transform3D in planters:
+		foliage.append(Transform3D(pose.basis.scaled(Vector3.ONE * .27), pose.origin + Vector3.UP * .34))
+	_batch_scene("PlanterLeaves", preload("res://assets/environment/wild_rooibos_bush.glb"), foliage, 125.0)
+
+func _box_batch(label: String, size: Vector3, offset: Vector3, material: Material, poses: Array[Transform3D]) -> void:
+	var box := BoxMesh.new()
+	box.size = size
+	box.material = material
+	var parts: Array[Transform3D] = []
+	for pose: Transform3D in poses:
+		parts.append(pose.translated_local(offset))
+	_batch_props(label, box, parts, 155.0)
+
+func _batch_scene(label: String, scene: PackedScene, poses: Array[Transform3D], distance: float) -> void:
+	if poses.is_empty():
+		return
+	var source := scene.instantiate() as Node3D
+	var meshes := source.find_children("*", "MeshInstance3D", true, false)
+	if source is MeshInstance3D:
+		meshes.append(source)
+	for part: MeshInstance3D in meshes:
+		var transform := part.transform
+		var parent := part.get_parent() as Node3D
+		while parent != null:
+			transform = parent.transform * transform
+			parent = parent.get_parent() as Node3D
+		var parts: Array[Transform3D] = []
+		for pose: Transform3D in poses:
+			parts.append(pose * transform)
+		_batch_props(label, part.mesh, parts, distance, part.material_override)
+	source.free()
+
+func _batch_props(label: String, mesh: Mesh, poses: Array[Transform3D], distance: float, material: Material = null) -> void:
+	var cells: Dictionary[Vector2i, Array] = {}
+	for pose: Transform3D in poses:
+		var cell := Vector2i((Vector2(pose.origin.x, pose.origin.z) / 96.0).floor())
+		if not cells.has(cell):
+			cells[cell] = []
+		cells[cell].append(pose)
+	for cell: Vector2i in cells:
+		var origin := Vector3(cell.x * 96.0 + 48.0, 0.0, cell.y * 96.0 + 48.0)
+		var multimesh := MultiMesh.new()
+		multimesh.transform_format = MultiMesh.TRANSFORM_3D
+		multimesh.mesh = mesh
+		multimesh.instance_count = cells[cell].size()
+		for index in multimesh.instance_count:
+			var pose: Transform3D = cells[cell][index]
+			pose.origin -= origin
+			multimesh.set_instance_transform(index, pose)
+		var batch := MultiMeshInstance3D.new()
+		batch.name = label
+		batch.multimesh = multimesh
+		batch.material_override = material
+		batch.visibility_range_end = distance
+		batch.visibility_range_end_margin = 22.0
+		batch.lod_bias = .6
+		batch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		batch.position = origin
+		add_child(batch, true)
 
 func _update_lamps(at: Vector3) -> void:
 	if _lamps.is_empty():
 		return
-	_lamps.sort_custom(func(first: SpotLight3D, second: SpotLight3D) -> bool:
-		return first.position.distance_squared_to(at) < second.position.distance_squared_to(at))
+	var nearby := Array(_lamp_sites)
+	nearby.sort_custom(func(first: Vector3, second: Vector3) -> bool:
+		return first.distance_squared_to(at) < second.distance_squared_to(at))
 	for index in _lamps.size():
-		_lamps[index].visible = _night > 0.02 and index < 5 and _lamps[index].position.distance_squared_to(at) < 112.0 ** 2
+		var lamp := _lamps[index]
+		lamp.visible = _night > .02 and index < nearby.size() and nearby[index].distance_squared_to(at) < 58.0 ** 2
+		if lamp.visible:
+			lamp.position = nearby[index]
 
 func set_night_level(level: float) -> void:
 	if is_equal_approx(level, _night):
 		return
 	_night = level
-	_window.emission_energy_multiplier = 1.85 * level
+	for window: ShaderMaterial in _windows:
+		window.set_shader_parameter("night_level", level)
+	_paver.roughness = lerpf(.74, .42, level)
+	_update_shop_lights()
 	if _lamp_glass != null:
 		_lamp_glass.emission_energy_multiplier = 2.1 * level
 	for lamp: SpotLight3D in _lamps:
-		lamp.light_energy = 3.5 * level
+		lamp.light_energy = 2.4 * level
 	_update_lamps(Vector3(_last_stream.x, 0.0, _last_stream.y))
+
+func set_fixture_preset(preset: int) -> void:
+	_fixture_preset = preset
+	_update_shop_lights()
+
+func _update_shop_lights() -> void:
+	if _fixture_preset >= 0:
+		_sign.set_shader_parameter("energy", [.2, .95, 1.85][_fixture_preset])
+		_neon.emission_energy_multiplier = [.3, 1.4, 2.4][_fixture_preset]
+	else:
+		_sign.set_shader_parameter("energy", lerpf(.2, 1.85, _night))
+		_neon.emission_energy_multiplier = lerpf(.3, 2.4, _night)
 
 func set_sea_sun_direction(direction: Vector3) -> void:
 	_sea.set_shader_parameter("sea_sun_direction", direction)

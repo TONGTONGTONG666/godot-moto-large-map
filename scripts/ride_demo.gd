@@ -276,6 +276,7 @@ func _ready() -> void:
 	if DisplayServer.get_name() != "headless":
 		mirrors = Mirrors.new()
 		mirrors.enabled = not args.has("--no-mirrors")
+		mirrors.compact_scene = not legacy_world
 		add_child(mirrors)
 		mirrors.bind_bike(visual, bike)
 	add_child(speed_traps)
@@ -1415,6 +1416,7 @@ func select_monterey_light(index: int) -> void:
 	cinema_grade.select(CinemaGrade.MONTEREY_LOOKS[index], _overlay_active)
 	weather.aurora_floor = 0.0
 	weather_clock.set_monterey_light(index)
+	world.set_fixture_preset(index)
 
 func cycle_fpv_mode() -> void:
 	fpv_mode = (fpv_mode + 1) % FPV_MODES.size()

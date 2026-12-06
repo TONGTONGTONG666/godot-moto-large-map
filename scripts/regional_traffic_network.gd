@@ -119,6 +119,8 @@ class Lane:
 	var turns: Array[int] = []
 	var neighbors: Array[int] = []
 	var forward: bool
+	var in_cycle := false
+	var can_reach_cycle := false
 
 class Turn:
 	var path: Path
@@ -176,6 +178,8 @@ var _seam_groups: Dictionary[String, String] = {}
 var _seam_links: Dictionary[Vector2i, bool] = {}
 var _seam_ids: Dictionary[String, int] = {}
 var mapped_stops := 0
+var _incoming_turns: Array[Array] = []
+var _return_routes: Dictionary[int, Dictionary] = {}
 
 func _init(network: Dictionary) -> void:
 	for entry: Dictionary in network.get("segments", []):
@@ -198,6 +202,88 @@ func _init(network: Dictionary) -> void:
 		_place_signs(roads[index])
 	for index in range(nodes.size()):
 		_connect_junction(index)
+	if bool(network.get("gis", false)):
+		_build_cycle_network()
+
+func _build_cycle_network() -> void:
+	var marks := PackedInt32Array()
+	marks.resize(lanes.size())
+	marks.fill(-1)
+	var low := marks.duplicate()
+	var active := PackedByteArray()
+	active.resize(lanes.size())
+	var stack: Array[int] = []
+	var components: Array[Array] = []
+	_incoming_turns.resize(lanes.size())
+	for index in lanes.size():
+		_incoming_turns[index] = []
+	for lane: Lane in lanes:
+		for edge: int in lane.turns:
+			_incoming_turns[turns[edge].to_lane].append(edge)
+	var serial := 0
+	for index in lanes.size():
+		if marks[index] == -1:
+			serial = _tarjan(index, serial, marks, low, active, stack, components)
+	var main: Array = []
+	for component: Array in components:
+		if component.size() > maxi(1, main.size()):
+			main = component
+	var reachable: Array = main.duplicate()
+	for index: int in main:
+		lanes[index].in_cycle = true
+		lanes[index].can_reach_cycle = true
+	var cursor := 0
+	while cursor < reachable.size():
+		var index: int = reachable[cursor]
+		cursor += 1
+		for edge: int in _incoming_turns[index]:
+			var origin := turns[edge].from_lane
+			if not lanes[origin].can_reach_cycle:
+				lanes[origin].can_reach_cycle = true
+				reachable.append(origin)
+
+func _tarjan(index: int, serial: int, marks: PackedInt32Array, low: PackedInt32Array,
+		active: PackedByteArray, stack: Array[int], components: Array[Array]) -> int:
+	marks[index] = serial
+	low[index] = serial
+	serial += 1
+	stack.append(index)
+	active[index] = 1
+	for edge: int in lanes[index].turns:
+		var target := turns[edge].to_lane
+		if marks[target] == -1:
+			serial = _tarjan(target, serial, marks, low, active, stack, components)
+			low[index] = mini(low[index], low[target])
+		elif active[target]:
+			low[index] = mini(low[index], marks[target])
+	if low[index] == marks[index]:
+		var component: Array[int] = []
+		while not stack.is_empty():
+			var member: int = stack.pop_back()
+			active[member] = 0
+			component.append(member)
+			if member == index:
+				break
+		components.append(component)
+	return serial
+
+func return_route(home: int) -> Dictionary:
+	if _return_routes.has(home):
+		return _return_routes[home]
+	# 反向搜索给每辆常驻车一条绑定起点车道的回程，避免随机游走错过主街。
+	var next: Dictionary[int, int] = {}
+	var queue: Array[int] = [home]
+	var cursor := 0
+	while cursor < queue.size():
+		var index := queue[cursor]
+		cursor += 1
+		for edge: int in _incoming_turns[index]:
+			var origin := turns[edge].from_lane
+			if origin != home and lanes[origin].in_cycle and not next.has(origin):
+				next[origin] = edge
+				queue.append(origin)
+	_return_routes[home] = next
+	return next
 
 func _join_seam(entry: Dictionary) -> void:
 	# 短缝并入路口。让转弯曲线跨缝，避免在放不下整车的几米路段排队。

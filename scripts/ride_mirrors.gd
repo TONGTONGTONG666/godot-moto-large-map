@@ -8,6 +8,7 @@ const WEATHER_PROPERTIES := [&"background_energy_multiplier", &"ambient_light_en
 	&"fog_light_color", &"fog_density", &"fog_sky_affect"]
 
 var enabled := true
+var compact_scene := false
 var _clock := CAPTURE_INTERVAL
 var _view: SubViewport
 var _camera: Camera3D
@@ -60,14 +61,14 @@ func _make_view() -> void:
 	_view.world_3d = get_viewport().find_world_3d()
 	_view.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_view.positional_shadow_atlas_size = 0
-	_view.mesh_lod_threshold = 4.0
+	_view.mesh_lod_threshold = 8.0 if compact_scene else 4.0
 	_view.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
 	add_child(_view)
 	_camera = Camera3D.new()
 	_camera.fov = 45.0
 	_camera.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	_camera.near = .90
-	_camera.far = 110.0
+	_camera.far = 62.0 if compact_scene else 110.0
 	_camera.cull_mask = ((1 << 20) - 1) & ~(BIKE_LAYER | VERGE_DETAIL_LAYER)
 	_world_environment = _view.find_world_3d().environment
 	if _world_environment != null:

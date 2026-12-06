@@ -154,7 +154,7 @@ func _road(id: String) -> Dictionary:
 			return route
 	return {}
 
-func _curb_replay() -> void:
+func _curb_replay(max_air_ticks := 2) -> void:
 	var road := _road("osm_690850007")
 	var course := Network.Path.new(road.points)
 	var points := PackedVector3Array()
@@ -177,7 +177,7 @@ func _curb_replay() -> void:
 	var result := await _ride_path(path, 0.0, path.length - .45, 16.0, gates)
 	var offsets: Array = result.gate_edges
 	_check(result.finished and result.gates == 4 and result.impacts == 0 and result.min_speed > 10.0
-		and result.air_ticks <= 2 and result.max_step < .18, "连续斜穿路缘两次往返且双轮稳定接地")
+		and result.air_ticks <= max_air_ticks and result.max_step < .18, "连续斜穿路缘两次往返且双轮稳定接地")
 	if offsets.size() == 4:
 		for index in offsets.size():
 			var edge: float = offsets[index]
@@ -185,7 +185,7 @@ func _curb_replay() -> void:
 				"跨路缘检查点正确落在人行道或车道")
 	print("M3_CURB ", JSON.stringify(result))
 
-func _junction_replay(reverse: bool) -> void:
+func _junction_replay(reverse: bool, max_air_ticks := 2) -> void:
 	var points := PackedVector3Array()
 	for id: String in CORRIDOR:
 		var road: PackedVector3Array = _road(id).points.duplicate()
@@ -201,7 +201,7 @@ func _junction_replay(reverse: bool) -> void:
 	gates.sort()
 	var result := await _ride_path(path, gates[0] - 22.0, gates[-1] + 18.0, 66.0, gates)
 	_check(gates.size() == 5 and result.gates == 5 and result.finished and result.min_speed > 53.0
-		and result.impacts == 0 and result.air_ticks <= 2 and result.max_step < .20
+		and result.impacts == 0 and result.air_ticks <= max_air_ticks and result.max_step < .20
 		and result.max_lateral < 2.5, "高速双向连续通过五个真实路口")
 	result.merge({"reverse": reverse, "junctions": JUNCTIONS})
 	print("M3_JUNCTION ", JSON.stringify(result))
