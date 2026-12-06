@@ -1,42 +1,42 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Monterey · Cannery Row Blender 4.3 Headless 自动化高精度建城引擎（Pack M3 质变升级版）
-运行方式：
-  D:\DevTools\blender\blender-4.3.2-windows-x64\blender.exe -b --python D:\chatgpt_L\godot-moto-large-map\tools\gis\build_monterey_blender.py
-
-Pack M3 核心突破：
-  1. 单一连续光滑可骑行物理碰撞层 `MontereyDriveSurface`（4m 压印道路高程连续单面网）：
-     街道、缓坡路肩与自然地形全焊接共边，彻底消灭 18cm 悬空路面薄片台阶与路缘石卡车陷阱！
-  2. 交叉路口融合圆盘 + 路口路缘石/人行道自动裁剪 + 美式白色斑马线：
-     凡落入任意交叉路口或与其他道路路面重叠的路缘石与人行道段一律裁剪不生成，
-     视觉路缘石改为低矮 6.5cm 45° 斜倒角纯视觉路缘，绝不在路口横插一根路缘石！
-  3. 建筑与街景脱胎换骨升级：
-     - 每条墙边直接双线性采样真实地形高程，彻底消除斜坡处 2 米高的死灰勒脚大墙；
-     - 一楼沿坡贴地生成凹陷实木商铺大门、落地十字窗棂橱窗、彩色斜坡遮阳棚与招牌灯箱；
-     - 二楼加立体窗台、窗棂、水平腰线、垂直壁柱及挑檐小阳台；
-     - 屋顶全面立体化（双坡/四坡瓦顶、带工业高侧天窗的罐头厂双坡铁皮顶 + 双烟囱）；
-     - 6 套加州海岸配色材质槽 + 靠海道路自动生成加州海滨木桩观景护栏！
+使用 Blender 4.3 后台生成 Monterey · Cannery Row 分块与地标。
+默认复用已提交的底图。使用 --rebuild-base 可随建筑重烘底图，--base-only 只生成底图。
 """
 
 import json
 import math
 import os
 import sys
+from pathlib import Path
+from zlib import crc32
 
 import bpy
 import bmesh
 from mathutils import Vector
+from mathutils.geometry import intersect_point_tri_2d, tessellate_polygon
 
-REPO_ROOT = r"D:\chatgpt_L\godot-moto-large-map"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from generate_monterey_signs import SIGN_CELL, SIGN_PANELS, SHOP_SIGNS
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPILED_DIR = os.path.join(REPO_ROOT, ".runtime", "monterey", "compiled")
 OUT_CHUNKS_DIR = os.path.join(REPO_ROOT, "assets", "monterey", "chunks")
 OUT_DATA_DIR = os.path.join(REPO_ROOT, "assets", "monterey", "data")
 
 DETAIL_RADIUS_M = 560.0
-# 用已核验的连廊中心定位，避免 Overture 要素编号随数据重编漂移。
-ELEVATED_CROSSOVERS = ((-30.55, -38.73), (12.77, 21.66), (55.32, 82.88), (271.62, 541.64))
-CROSSOVER_CLEARANCE_M = 4.8
+# 用原始连廊中心识别地物，北侧连廊沿街迁至首座拱门外约 52 米。
+CROSSOVERS = (
+    ((-30.55, -38.73), (-50.3, -67.5)),
+    ((12.77, 21.66), (12.77, 21.66)),
+    ((55.32, 82.88), (55.32, 82.88)),
+    ((271.62, 541.64), (271.62, 541.64)),
+)
+CROSSOVER_CLEARANCE_M = 6.35
+CANNERY_STACKS = {"Monterey Bay Aquarium": 2, "Monterey Canning Company Mall": 1}
+ROAD_TERRAIN_DROP_M = .22
+SIDEWALK_SKIRT_DEPTH_M = .45
 
 
 def clear_scene():
@@ -59,13 +59,18 @@ def make_pbr_material(name: str, base_color, roughness=0.78, metallic=0.0,
     return mat
 
 
+def make_facade_material(name, color, roughness):
+    return make_pbr_material(name, color, roughness, emission_color=color, emission_strength=.095)
+
+
 def create_material_library():
-    """Pack M4 共享材质槽库（与 Godot monterey_world.gd 严格一一对应）"""
+    """保留 Godot 共享材质槽，并提供独立的建筑饰面。"""
     return {
         "mat_asphalt": make_pbr_material("monterey_asphalt", (0.16, 0.17, 0.19), roughness=0.72),
         "mat_sidewalk": make_pbr_material("monterey_concrete", (0.60, 0.59, 0.56), roughness=0.86),
         "mat_paver": make_pbr_material("monterey_sidewalk_paver", (0.56, 0.54, 0.50), roughness=0.58),
         "mat_stone_plinth": make_pbr_material("monterey_stone_plinth", (0.36, 0.34, 0.31), roughness=0.88),
+        "mat_sidewalk_foundation": make_pbr_material("monterey_sidewalk_foundation", (0.30, 0.255, 0.21), roughness=0.91),
         "mat_road_mark_yellow": make_pbr_material("monterey_mark_yellow", (0.88, 0.67, 0.14), roughness=0.52),
         "mat_road_mark_white": make_pbr_material("monterey_mark_white", (0.90, 0.90, 0.88), roughness=0.52),
         "mat_brick": make_pbr_material("monterey_brick", (0.48, 0.24, 0.18), roughness=0.84),
@@ -74,8 +79,6 @@ def create_material_library():
         "mat_stucco_ochre": make_pbr_material("monterey_stucco_ochre", (0.82, 0.67, 0.48), roughness=0.82),
         "mat_wood": make_pbr_material("monterey_wood_siding", (0.44, 0.32, 0.22), roughness=0.80),
         "mat_wood_blue": make_pbr_material("monterey_wood_blue", (0.34, 0.44, 0.50), roughness=0.80),
-        "mat_metal_roof": make_pbr_material("monterey_metal_roof", (0.32, 0.37, 0.41), roughness=0.46, metallic=0.65),
-        "mat_tile_roof": make_pbr_material("monterey_roof_tiles", (0.48, 0.24, 0.16), roughness=0.74),
         "mat_trim": make_pbr_material("monterey_trim_dark", (0.16, 0.18, 0.20), roughness=0.48, metallic=0.42),
         "mat_door_wood": make_pbr_material("monterey_door_wood", (0.28, 0.17, 0.10), roughness=0.65),
         "mat_window_day": make_pbr_material("monterey_upper_window", (0.12, 0.18, 0.24), roughness=0.10, metallic=0.25),
@@ -92,6 +95,24 @@ def create_material_library():
         "mat_neon_arch": make_pbr_material("monterey_neon_arch", (0.95, 0.76, 0.32), roughness=0.25,
                                            emission_color=(1.0, 0.72, 0.28), emission_strength=1.5),
         "mat_drive_col": make_pbr_material("monterey_drive_collision", (0.2, 0.2, 0.2), roughness=1.0),
+        "face_brick": make_facade_material("monterey_face_warm_brick", (0.49, 0.217, 0.146), 0.86),
+        "face_buff_brick": make_facade_material("monterey_face_buff_brick", (0.57, 0.306, 0.183), 0.86),
+        "face_cream": make_facade_material("monterey_face_cream_stucco", (0.72, 0.61, 0.45), 0.87),
+        "face_ochre": make_facade_material("monterey_face_ochre_stucco", (0.66, 0.438, 0.236), 0.85),
+        "face_blue": make_facade_material("monterey_face_sea_blue", (0.32, 0.48, 0.53), 0.81),
+        "face_ivory_wood": make_facade_material("monterey_face_ivory_wood", (0.65, 0.57, 0.43), 0.85),
+        "face_limestone": make_facade_material("monterey_face_limestone", (0.64, 0.56, 0.44), 0.88),
+        "roof_gravel": make_pbr_material("monterey_roof_charcoal_gravel", (0.055, 0.061, 0.066), roughness=0.96),
+        "roof_coping": make_pbr_material("monterey_roof_charcoal_coping", (0.118, 0.114, 0.102), roughness=0.8),
+        "roof_copper": make_pbr_material("monterey_roof_patinated_copper", (0.075, 0.161, 0.142), roughness=0.78, metallic=0.27),
+        "roof_slate": make_pbr_material("monterey_roof_slate_metal", (0.086, 0.103, 0.117), roughness=0.74, metallic=0.22),
+        "roof_tile": make_pbr_material("monterey_roof_deep_terracotta", (0.262, 0.077, 0.045), roughness=0.88),
+        "roof_tile_edge": make_pbr_material("monterey_roof_terracotta_edge", (0.172, 0.047, 0.027), roughness=0.9),
+        "roof_skylight": make_pbr_material("monterey_roof_skylight", (0.119, 0.208, 0.25), roughness=0.28, metallic=0.18),
+        "roof_hvac": make_pbr_material("monterey_roof_hvac", (0.23, 0.253, 0.242), roughness=0.77, metallic=0.18),
+        "roof_tank": make_pbr_material("monterey_roof_redwood_tank", (0.235, 0.124, 0.067), roughness=0.86),
+        "roof_iron": make_pbr_material("monterey_roof_aged_iron", (0.072, 0.062, 0.055), roughness=0.78, metallic=0.40),
+        "roof_rust": make_pbr_material("monterey_roof_oxidized_iron", (0.151, 0.060, 0.032), roughness=0.88, metallic=0.20),
     }
 
 
@@ -150,7 +171,8 @@ def add_box_uv_face(bm, verts, mat_idx, uv_layer, uv_scale=0.25):
     return face
 
 
-def add_prism_to_bm(bm, uv_layer, pts_xy, z0, z1, wall_mat_idx, top_mat_idx, uv_scale=0.22):
+def add_prism_to_bm(bm, uv_layer, pts_xy, z0, z1, wall_mat_idx, top_mat_idx, uv_scale=0.22,
+                    cladding_idx=None, bottom_mat_idx=None):
     n = len(pts_xy)
     if n < 3 or z1 <= z0 + 0.04:
         return
@@ -158,13 +180,21 @@ def add_prism_to_bm(bm, uv_layer, pts_xy, z0, z1, wall_mat_idx, top_mat_idx, uv_
     top_v = [bm.verts.new((px, py, z1)) for px, py in pts_xy]
     for i in range(n):
         j = (i + 1) % n
-        add_box_uv_face(bm, [bot_v[i], bot_v[j], top_v[j], top_v[i]], wall_mat_idx, uv_layer, uv_scale)
+        verts = [bot_v[i], bot_v[j], top_v[j], top_v[i]]
+        add_box_uv_face(bm, verts, wall_mat_idx, uv_layer, uv_scale)
+        if cladding_idx is not None:
+            # 保留原材质的墙体碰撞面，由外层饰面提供实际颜色。
+            edge = bot_v[j].co - bot_v[i].co
+            offset = Vector((edge.y, -edge.x, 0.0)).normalized() * 0.015
+            add_box_uv_face(bm, [bm.verts.new(vert.co + offset) for vert in verts], cladding_idx, uv_layer, uv_scale)
     if top_mat_idx is not None:
         add_box_uv_face(bm, top_v, top_mat_idx, uv_layer, uv_scale)
+    if bottom_mat_idx is not None:
+        add_box_uv_face(bm, bot_v[::-1], bottom_mat_idx, uv_layer, uv_scale)
 
 
 def add_quad_prism(bm, uv_layer, p0: Vector, p1: Vector, p2: Vector, p3: Vector,
-                   normal_out: Vector, depth: float, mat_idx: int, uv_scale=0.3):
+                   normal_out: Vector, depth: float, mat_idx: int, uv_scale=0.3, closed=False):
     off = normal_out * depth
     a0, a1, a2, a3 = bm.verts.new(p0), bm.verts.new(p1), bm.verts.new(p2), bm.verts.new(p3)
     b0, b1, b2, b3 = bm.verts.new(p0 + off), bm.verts.new(p1 + off), bm.verts.new(p2 + off), bm.verts.new(p3 + off)
@@ -174,6 +204,8 @@ def add_quad_prism(bm, uv_layer, p0: Vector, p1: Vector, p2: Vector, p3: Vector,
         add_box_uv_face(bm, [a1, a2, b2, b1], mat_idx, uv_layer, uv_scale)
         add_box_uv_face(bm, [a2, a3, b3, b2], mat_idx, uv_layer, uv_scale)
         add_box_uv_face(bm, [a3, a0, b0, b3], mat_idx, uv_layer, uv_scale)
+        if closed:
+            add_box_uv_face(bm, [a3, a2, a1, a0], mat_idx, uv_layer, uv_scale)
     else:
         add_box_uv_face(bm, [b0, b1, b2, b3], mat_idx, uv_layer, uv_scale)
 
@@ -331,36 +363,38 @@ def inset_polygon_2d(pts_xy, dist: float):
 
 def add_sign_tile_box(bm, uv_layer, p0: Vector, p1: Vector, p2: Vector, p3: Vector,
                       out_n: Vector, depth: float, trim_idx: int, sign_idx: int,
-                      tile_id: int, double_sided: bool = False):
-    """生成带深铁艺外框与精确 4x4 商铺招牌 UV 映射的立体发光灯箱"""
-    add_quad_prism(bm, uv_layer, p0, p1, p2, p3, out_n, depth, trim_idx, 0.8)
-    gx, gy = tile_id % 4, (tile_id // 4) % 4
-    u0 = gx * 0.25 + 0.008
-    u1 = (gx + 1) * 0.25 - 0.008
-    # Blender/glTF V 轴翻转适配 Pillow 顶向下坐标
-    v1 = 1.0 - gy * 0.25 - 0.008
-    v0 = 1.0 - (gy + 1) * 0.25 + 0.008
-
-    right = (p1 - p0)
-    up = (p3 - p0)
+                      tile_id: int, panel: str = "shop", double_sided: bool = False):
+    """灯箱按牌面像素比例居中缩放，双面各朝来向正读。"""
+    right = p1 - p0
+    up = p3 - p0
     rw = right.length
     uh = up.length
-    if rw < 0.2 or uh < 0.2:
-        return
     rd = right / rw
     ud = up / uh
-    pad = 0.04
-    f0 = p0 + rd * pad + ud * pad + out_n * (depth + 0.012)
-    f1 = p1 - rd * pad + ud * pad + out_n * (depth + 0.012)
-    f2 = p2 - rd * pad - ud * pad + out_n * (depth + 0.012)
-    f3 = p3 + rd * pad - ud * pad + out_n * (depth + 0.012)
-    add_uv_quad(bm, uv_layer, f0, f1, f2, f3, sign_idx, u0, v0, u1, v1)
+    if rd.cross(ud).dot(out_n) < 0.0:
+        p0, p1, p2, p3 = p1, p0, p3, p2
+        rd = -rd
+    cell_w, cell_h = SIGN_CELL
+    left, top, width, height = SIGN_PANELS[panel]
+    left += tile_id % 4 * cell_w
+    top += tile_id // 4 * cell_h
+    u0, u1 = (left + 0.5) / (4 * cell_w), (left + width - 0.5) / (4 * cell_w)
+    v0, v1 = 1 - (top + height - 0.5) / (4 * cell_h), 1 - (top + 0.5) / (4 * cell_h)
+
+    border = 0.025
+    scale = min((rw - 2 * border) / width, (uh - 2 * border) / height)
+    shift_r, shift_u = (rw - width * scale) * .5, (uh - height * scale) * .5
+    a = p0 + rd * shift_r + ud * shift_u
+    b = p1 - rd * shift_r + ud * shift_u
+    c = p2 - rd * shift_r - ud * shift_u
+    d = p3 + rd * shift_r - ud * shift_u
+    add_quad_prism(bm, uv_layer, a - rd * border - ud * border, b + rd * border - ud * border,
+                   c + rd * border + ud * border, d - rd * border + ud * border, out_n, depth, trim_idx, 0.8)
+    front = out_n * (depth + 0.009)
+    add_uv_quad(bm, uv_layer, a + front, b + front, c + front, d + front, sign_idx, u0, v0, u1, v1)
     if double_sided:
-        b0 = p1 - rd * pad + ud * pad - out_n * 0.012
-        b1 = p0 + rd * pad + ud * pad - out_n * 0.012
-        b2 = p3 + rd * pad - ud * pad - out_n * 0.012
-        b3 = p2 - rd * pad - ud * pad - out_n * 0.012
-        add_uv_quad(bm, uv_layer, b0, b1, b2, b3, sign_idx, u0, v0, u1, v1)
+        back = out_n * 0.009
+        add_uv_quad(bm, uv_layer, b - back, a - back, d - back, c - back, sign_idx, u0, v0, u1, v1)
 
 
 def add_projecting_sign(bm, uv_layer, anchor: Vector, wall_out: Vector, wall_right: Vector,
@@ -380,7 +414,8 @@ def add_projecting_sign(bm, uv_layer, anchor: Vector, wall_out: Vector, wall_rig
     c1 = anchor + wall_out * (standoff + width) - wall_right * (thick * 0.5)
     c2 = c1 + Vector((0, 0, height))
     c3 = c0 + Vector((0, 0, height))
-    add_sign_tile_box(bm, uv_layer, c0, c1, c2, c3, wall_right, thick, trim_idx, sign_idx, tile_id, double_sided=True)
+    add_sign_tile_box(bm, uv_layer, c0, c1, c2, c3, wall_right, thick, trim_idx, sign_idx,
+                      tile_id, panel="projecting", double_sided=True)
 
 
 def add_recessed_window(bm, uv_layer, p0: Vector, p1: Vector, p2: Vector, p3: Vector,
@@ -426,52 +461,198 @@ def add_recessed_window(bm, uv_layer, p0: Vector, p1: Vector, p2: Vector, p3: Ve
     add_window_mullions(bm, uv_layer, g0, g1, g2, g3, out_n, trim_idx, vertical_div=v_div, horizontal_div=h_div)
 
 
-def add_octagonal_turret(bm, uv_layer, cx: float, cy: float, base_z: float,
-                         wall_idx: int, trim_idx: int, roof_idx: int, glass_idx: int, concrete_idx: int):
-    """在主街醒目转角英雄建筑顶部精雕八角采光穹顶塔楼"""
-    rad = 2.65
-    tower_h = 4.2
-    segs = 8
-    pts = [(cx + math.cos(a * math.tau / segs) * rad, cy + math.sin(a * math.tau / segs) * rad) for a in range(segs)]
-    # 塔基挑檐环
-    base_pts = [(cx + math.cos(a * math.tau / segs) * (rad + 0.35), cy + math.sin(a * math.tau / segs) * (rad + 0.35)) for a in range(segs)]
-    add_prism_to_bm(bm, uv_layer, base_pts, base_z - 0.2, base_z + 0.35, concrete_idx, concrete_idx, 0.4)
-    # 塔身八面柱体 + 顶部深檐口
-    add_prism_to_bm(bm, uv_layer, pts, base_z + 0.35, base_z + tower_h, wall_idx, roof_idx, 0.25)
-    cap_pts = [(cx + math.cos(a * math.tau / segs) * (rad + 0.42), cy + math.sin(a * math.tau / segs) * (rad + 0.42)) for a in range(segs)]
-    add_prism_to_bm(bm, uv_layer, cap_pts, base_z + tower_h - 0.15, base_z + tower_h + 0.32, trim_idx, roof_idx, 0.4)
-    # 八面塔窗（夜间通亮成为天际线灯塔）
-    for a in range(segs):
-        x0, y0 = pts[a]
-        x1, y1 = pts[(a + 1) % segs]
-        dx, dy = x1 - x0, y1 - y0
-        elen = math.hypot(dx, dy)
-        if elen < 0.8:
+def oriented_rectangle(center, axis, across, start, end, left, right):
+    return [tuple(center + axis * length + across * width)
+            for length, width in ((start, left), (end, left), (end, right), (start, right))]
+
+
+def add_gabled_shell(bm, uv_layer, low, high, ridge, eave_z, ridge_z, bottom_z, surface, wall):
+    """用共边的两片坡面、端墙、檐口和底面闭合人字形屋体。"""
+    def vertices(points, height):
+        return [bm.verts.new((point.x, point.y, height)) for point in points]
+
+    outline = [low[0], low[1], high[1], high[0]]
+    eave = vertices(outline, eave_z)
+    bottom = vertices(outline, bottom_z)
+    peak = vertices(ridge, ridge_z)
+    for face in ([eave[0], eave[1], peak[1], peak[0]], [peak[0], peak[1], eave[2], eave[3]]):
+        add_box_uv_face(bm, face, surface, uv_layer)
+    for face in (
+        bottom[::-1],
+        [bottom[0], bottom[1], eave[1], eave[0]],
+        [bottom[1], bottom[2], eave[2], peak[1], eave[1]],
+        [bottom[2], bottom[3], eave[3], eave[2]],
+        [bottom[3], bottom[0], eave[0], peak[0], eave[3]],
+    ):
+        add_box_uv_face(bm, face, wall, uv_layer)
+
+
+def roof_fixture_site(pts, axis, across, length, width, target):
+    """在脚印内寻找能完整容纳设备的位置。"""
+    verts = [Vector((x, y, 0)) for x, y in pts]
+    triangles = [[verts[index].to_2d() for index in tri] for tri in tessellate_polygon([verts])]
+    if not triangles:
+        return None
+    candidates = [Vector((sum(v.x for v in tri) / 3, sum(v.y for v in tri) / 3)) for tri in triangles]
+    for center in [target, *sorted(candidates, key=lambda pos: (pos - target).length_squared)]:
+        corners = oriented_rectangle(center, axis, across, -length / 2, length / 2, -width / 2, width / 2)
+        probes = [Vector(corner) for corner in corners]
+        probes.extend((probes[index] + probes[(index + 1) % 4]) / 2 for index in range(4))
+        if all(any(intersect_point_tri_2d(probe, *tri) for tri in triangles) for probe in [center, *probes]):
+            return center
+    return None
+
+
+def add_roof(bm, uv_layer, pts, top, bld, seed, mats, cladding, is_near):
+    outline = [Vector(point) for point in pts]
+    edges = [end - start for start, end in zip(outline, outline[1:] + outline[:1])]
+    axis = max(edges, key=lambda edge: edge.length_squared).normalized()
+    across = Vector((-axis.y, axis.x))
+    center = sum(outline, Vector((0.0, 0.0))) / len(outline)
+    span = max(point.dot(across) for point in outline) - min(point.dot(across) for point in outline)
+    rectangular = len(edges) == 4 and all(
+        abs(edge.normalized().dot(edges[index - 1].normalized())) < 0.12 for index, edge in enumerate(edges)
+    )
+    stacks = CANNERY_STACKS.get(bld["name"], 0)
+    top += 0.36
+    use_slope = rectangular and span >= 2.5 and not stacks and (
+        bld["roof"] != "parapet_trim" or seed % 4 == 0
+    ) and seed % 6 != 0
+    gravel, coping = mats["roof_gravel"], mats["roof_coping"]
+    if use_slope:
+        if bld["roof"] == "gable_metal" or seed % 5 == 0:
+            surface = mats["roof_copper" if seed % 3 == 0 else "roof_slate"]
+            seam = coping
+            pitch = 0.23
+            spacing = 0.54 if is_near else 1.3
+        else:
+            surface, seam = mats["roof_tile"], mats["roof_tile_edge"]
+            pitch = 0.37
+            spacing = 0.48 if is_near else 1.25
+
+        corners = sorted(outline, key=lambda point: point.dot(across))
+        low, high = (sorted(side, key=lambda point: point.dot(axis)) for side in (corners[:2], corners[2:]))
+        rise = min(4.1, span * pitch / 2)
+        ridge = [(a + b) / 2 for a, b in zip(low, high)]
+
+        add_gabled_shell(bm, uv_layer, low, high, ridge, top, top + rise, top - .15, surface, cladding)
+        for eave in (low, high):
+            ribs = min(75, max(1, int((eave[1] - eave[0]).length / spacing)))
+            for rib in range(1, ribs):
+                amount = rib / ribs
+                foot = eave[0].lerp(eave[1], amount)
+                head = ridge[0].lerp(ridge[1], amount)
+                band = axis * 0.029
+                strip = [Vector((point.x, point.y, height)) for point, height in
+                         ((foot - band, top), (foot + band, top), (head + band, top + rise), (head - band, top + rise))]
+                if eave is high:
+                    strip.reverse()
+                add_quad_prism(bm, uv_layer, *strip, Vector((0, 0, 1)), .035, seam, closed=True)
+        ridge_center = (ridge[0] + ridge[1]) / 2
+        half_run = (ridge[1] - ridge[0]).length / 2
+        cap = oriented_rectangle(ridge_center, axis, across, -half_run, half_run, -.10, .10)
+        add_prism_to_bm(bm, uv_layer, cap, top + rise - .04, top + rise + .10, seam, seam, bottom_mat_idx=seam)
+        return
+
+    # 按每条檐边砌女儿墙，屋面中央露出深灰砾石。
+    for start, edge in zip(outline, edges):
+        if edge.length < .25:
             continue
-        out_n = Vector((dy / elen, -dx / elen, 0.0))
-        wp0 = Vector((x0 + dx * 0.22, y0 + dy * 0.22, base_z + 1.05))
-        wp1 = Vector((x0 + dx * 0.78, y0 + dy * 0.78, base_z + 1.05))
-        wp2 = wp1 + Vector((0, 0, 2.25))
-        wp3 = wp0 + Vector((0, 0, 2.25))
-        add_uv_quad(bm, uv_layer, wp0 + out_n * 0.08, wp1 + out_n * 0.08, wp2 + out_n * 0.08, wp3 + out_n * 0.08,
-                    glass_idx, float(a) + 0.04, 1.04, float(a) + 0.96, 1.96)
-        add_window_mullions(bm, uv_layer, wp0 + out_n * 0.09, wp1 + out_n * 0.09, wp2 + out_n * 0.09, wp3 + out_n * 0.09,
-                            out_n, trim_idx, vertical_div=1, horizontal_div=1)
-    # 双层优雅弧形尖顶穹顶 + 避雷尖针
-    z_top = base_z + tower_h + 0.32
-    mid_r = rad * 0.68
-    mid_z = z_top + 2.35
-    apex_z = z_top + 4.45
-    ring0 = [bm.verts.new((px, py, z_top)) for px, py in cap_pts]
-    ring1 = [bm.verts.new((cx + math.cos(a * math.tau / segs) * mid_r, cy + math.sin(a * math.tau / segs) * mid_r, mid_z)) for a in range(segs)]
-    apex = bm.verts.new((cx, cy, apex_z))
-    for a in range(segs):
-        b = (a + 1) % segs
-        add_box_uv_face(bm, [ring0[a], ring0[b], ring1[b], ring1[a]], roof_idx, uv_layer, 0.35)
-        add_box_uv_face(bm, [ring1[a], ring1[b], apex], roof_idx, uv_layer, 0.35)
-    # 尖针
-    sp_pts = [(cx + math.cos(a * math.tau / 6) * 0.08, cy + math.sin(a * math.tau / 6) * 0.08) for a in range(6)]
-    add_prism_to_bm(bm, uv_layer, sp_pts, apex_z - 0.1, apex_z + 1.55, trim_idx, trim_idx, 0.8)
+        along = edge.normalized()
+        inward = Vector((-along.y, along.x))
+        curb = oriented_rectangle(start, along, inward, 0, edge.length, .02, .25)
+        cap = oriented_rectangle(start, along, inward, -.04, edge.length + .04, -.035, .31)
+        add_prism_to_bm(bm, uv_layer, curb, top - .04, top + .47, cladding, cladding, bottom_mat_idx=cladding)
+        add_prism_to_bm(bm, uv_layer, cap, top + .46, top + .59, coping, coping, bottom_mat_idx=coping)
+
+    def box(at, length, width, bottom, height, material):
+        rect = oriented_rectangle(at, axis, across, -length / 2, length / 2, -width / 2, width / 2)
+        add_prism_to_bm(bm, uv_layer, rect, bottom, bottom + height, material, material, bottom_mat_idx=material)
+
+    def ring(at, radius, count=12):
+        return [(at.x + radius * math.cos(angle * math.tau / count),
+                 at.y + radius * math.sin(angle * math.tau / count)) for angle in range(count)]
+
+    stack_sites = []
+    if stacks:
+        target = center + axis * (6.0 if stacks == 2 else 0.0)
+        site = roof_fixture_site(pts, axis, across, 7.0 if stacks == 2 else 2.5, 3, target)
+        if site is None:
+            raise ValueError(f"历史罐头厂屋顶无法安置烟囱：{bld['name']}")
+        for index in range(stacks):
+            at = site + axis * ((index - (stacks - 1) * .5) * 3.4)
+            stack_sites.append(at)
+            height = 6.0 + index * 1.25
+            base_ring = ring(at, .65)
+            add_prism_to_bm(bm, uv_layer, base_ring, top, top + height, mats["roof_rust"], mats["roof_iron"],
+                            bottom_mat_idx=mats["roof_iron"])
+            for band in (.38, height * .52, height - .18):
+                add_prism_to_bm(bm, uv_layer, ring(at, .73), top + band, top + band + .22,
+                                mats["roof_iron"], mats["roof_iron"], bottom_mat_idx=mats["roof_iron"])
+    if is_near and bld["area_m2"] >= 600:
+        # 大屋面按主轴布置低矮的采光棚，错开烟囱与设备通道。
+        directions = (-1,) if stacks else (-1, 1)
+        roof_length = max(point.dot(axis) for point in outline) - min(point.dot(axis) for point in outline)
+        skylight_length = min(11.5, roof_length * .24)
+        used = []
+        for direction in directions:
+            target = center + axis * (direction * min(12.0, roof_length * .24))
+            site = roof_fixture_site(pts, axis, across, skylight_length + 1.0, 3.5, target)
+            if site is None or any((site - other).length < skylight_length + .7 for other in used):
+                continue
+            if any(abs((site - stack).dot(axis)) < skylight_length * .5 + 2.0
+                   and abs((site - stack).dot(across)) < 2.0 for stack in stack_sites):
+                continue
+            used.append(site)
+            box(site, skylight_length, 2.8, top, .25, coping)
+            ridge = [site - axis * (skylight_length / 2), site + axis * (skylight_length / 2)]
+            low = [point - across * 1.35 for point in ridge]
+            high = [point + across * 1.35 for point in ridge]
+            add_gabled_shell(bm, uv_layer, low, high, ridge, top + .25, top + .98, top + .21,
+                             mats["roof_skylight"], coping)
+            box(site, skylight_length, .13, top + .94, .12, mats["roof_slate"])
+        if used or stacks:
+            return
+
+    if stacks or bld["area_m2"] < 18.0:
+        return
+    detail = seed % 7
+    length, width = ((3.6, 2.3) if detail < 3 else (2.65, 1.8) if detail < 5 else
+                     (3.4, 3.4) if detail == 5 and is_near and bld["area_m2"] >= 135.0 else (1.1, 1.1))
+    site = roof_fixture_site(pts, axis, across, length + .7, width + .7, center)
+    if site is None:
+        return
+    if detail < 3:
+        box(site, length, width, top, .25, coping)
+        box(site, length - .22, width - .22, top + .24, .22, mats["roof_skylight"])
+        for offset in (-.33, 0, .33):
+            box(site + axis * (offset * length), .085, width - .14, top + .45, .055, coping)
+    elif detail < 5:
+        box(site, length, width, top, .18, coping)
+        box(site, length - .16, width - .16, top + .17, .72, mats["roof_hvac"])
+        for offset in (-.56, .56):
+            add_prism_to_bm(bm, uv_layer, ring(site + axis * offset, .34), top + .89, top + .96,
+                            mats["roof_iron"], mats["roof_iron"], bottom_mat_idx=mats["roof_iron"])
+        for level in range(5):
+            box(site + across * (width * .5 - .07), length - .52, .085, top + .31 + level * .1, .046, gravel)
+    elif length > 2:
+        for along in (-.88, .88):
+            for side in (-.88, .88):
+                box(site + axis * along + across * side, .24, .24, top, 1.3, mats["roof_iron"])
+        timber = mats["roof_tank"]
+        add_prism_to_bm(bm, uv_layer, ring(site, 1.32, 20), top + 1.25, top + 3.35, timber, timber, bottom_mat_idx=timber)
+        for offset in (1.33, 1.91, 2.55, 3.18):
+            add_prism_to_bm(bm, uv_layer, ring(site, 1.35, 20), top + offset, top + offset + .08,
+                            coping, coping, bottom_mat_idx=coping)
+        apex = bm.verts.new((site.x, site.y, top + 3.83))
+        rim = [bm.verts.new((x, y, top + 3.35)) for x, y in ring(site, 1.44, 20)]
+        for start, end in zip(rim, rim[1:] + rim[:1]):
+            add_box_uv_face(bm, [start, end, apex], mats["roof_slate"], uv_layer)
+        add_box_uv_face(bm, rim[::-1], mats["roof_slate"], uv_layer)
+    else:
+        for radius, bottom, height in ((.27, 0, .52), (.38, .48, .18), (.43, .65, .12)):
+            add_prism_to_bm(bm, uv_layer, ring(site, radius), top + bottom, top + bottom + height,
+                            mats["roof_slate"], coping, bottom_mat_idx=coping)
 
 
 def build_single_building(bm, uv_layer, bld, mat_slots, terrain_grid, is_near: bool):
@@ -480,10 +661,7 @@ def build_single_building(bm, uv_layer, bld, mat_slots, terrain_grid, is_near: b
     if len(pts_xy) < 3:
         return
 
-    b_hash = abs(hash(bld["id"]))
-    center_x, _, center_z = bld["center"]
-    is_crossover = any(math.hypot(center_x - x, center_z - z) < 0.75 for x, z in ELEVATED_CROSSOVERS)
-
+    b_hash = crc32(bld["id"].encode("utf-8"))
     vert_grounds = [sample_grid_height(terrain_grid, px, -py) for px, py in pts_xy]
     min_g = min(vert_grounds)
     avg_g = sum(vert_grounds) / len(vert_grounds)
@@ -492,33 +670,27 @@ def build_single_building(bm, uv_layer, bld, mat_slots, terrain_grid, is_near: b
 
     height = bld["height"]
     style = bld["style"]
-    roof_kind = bld["roof"]
     floors = max(1, bld["floors"])
 
-    # 统一水平基准标高 + 深暖灰砌石阶梯台基/挡土墙（彻底消除斜坡建筑门窗歪斜的毛病！）
-    if is_crossover:
-        base_z = max_g + CROSSOVER_CLEARANCE_M
-        floor_z = base_z
-        top_z = base_z + 3.4
-        floors = 1
-    else:
-        base_z = min_g - 1.8
-        # 水平首层基准略高于建筑平均地势低侧，陡坡处用厚重石砌台基稳稳托平
-        floor_z = min_g + min(1.35, slope_diff * 0.42) + 0.18
-        top_z = max(floor_z + 4.4, max_g + 3.6, avg_g + height)
+    # 台基与首层采用水平标高，台基下缘深入斜坡。
+    base_z = min_g - 3.0
+    floor_z = min_g + min(1.35, slope_diff * 0.42) + 0.18
+    top_z = max(floor_z + 4.4, max_g + 3.6, avg_g + height)
 
     # 6 套加州海湾墙面材质
     if style == "cannery_brick":
         wall_mat_key = "mat_brick" if (b_hash % 2 == 0) else "mat_brick_warm"
+        face_mat_key = "face_brick" if b_hash % 5 < 3 else "face_buff_brick"
     elif style == "coastal_stucco":
         wall_mat_key = "mat_stucco" if (b_hash % 2 == 0) else "mat_stucco_ochre"
+        face_mat_key = "face_cream" if b_hash % 5 < 3 else "face_ochre"
     else:
         wall_mat_key = "mat_wood" if (b_hash % 2 == 0) else "mat_wood_blue"
-
-    roof_mat_key = "mat_metal_roof" if roof_kind == "gable_metal" else ("mat_tile_roof" if roof_kind == "pitched_tile" else "mat_sidewalk")
+        face_mat_key = ("face_blue", "face_ivory_wood", "face_cream", "face_ochre", "face_blue")[b_hash % 5]
 
     wall_idx = mat_slots[wall_mat_key]
-    roof_idx = mat_slots[roof_mat_key]
+    face_idx = mat_slots[face_mat_key]
+    roof_idx = mat_slots["roof_gravel"]
     trim_idx = mat_slots["mat_trim"]
     concrete_idx = mat_slots["mat_sidewalk"]
     plinth_idx = mat_slots["mat_stone_plinth"]
@@ -534,62 +706,54 @@ def build_single_building(bm, uv_layer, bld, mat_slots, terrain_grid, is_near: b
     total_h = top_z - floor_z
     first_floor_h = 3.75
     arcade_pts = None
-    if is_near and not is_crossover and total_h >= 6.4 and bld["area_m2"] >= 90.0:
+    if is_near and total_h >= 6.4 and bld["area_m2"] >= 90.0:
         arcade_pts = inset_polygon_2d(pts_xy, 1.12)
 
-    # 1. 建筑主体结构：水平石砌台基 + 真内退商业骑楼底廊 + 柱廊 + 上层主楼体
-    if is_crossover:
-        add_prism_to_bm(bm, uv_layer, pts_xy, base_z, top_z, wall_idx, roof_idx, uv_scale=0.22)
-    else:
-        # 深暖灰砌石台基与挡土墙（稳稳扎根地面，彻底消灭建筑悬空与歪斜）
-        add_prism_to_bm(bm, uv_layer, pts_xy, base_z, floor_z, plinth_idx, concrete_idx, uv_scale=0.32)
-        # 台基石砌水平压顶线脚
-        cap_plinth = []
-        for px, py in pts_xy:
-            vx, vy = px - cx, py - cy
-            d = math.hypot(vx, vy)
-            out = 0.16 if d > 0.1 else 0.0
-            cap_plinth.append((px + (vx / d) * out if d > 0.1 else px, py + (vy / d) * out if d > 0.1 else py))
-        add_prism_to_bm(bm, uv_layer, cap_plinth, floor_z - 0.16, floor_z + 0.06, concrete_idx, concrete_idx, uv_scale=0.4)
+    # 台基、首层柱廊与上层墙面各自贴合原始建筑轮廓。
+    limestone_idx = mat_slots["face_limestone"]
+    add_prism_to_bm(bm, uv_layer, pts_xy, base_z, floor_z, plinth_idx, concrete_idx,
+                    uv_scale=0.32, cladding_idx=limestone_idx, bottom_mat_idx=plinth_idx)
+    cap_plinth = []
+    for px, py in pts_xy:
+        vx, vy = px - cx, py - cy
+        distance = math.hypot(vx, vy)
+        scale = .16 / distance if distance > .1 else 0
+        cap_plinth.append((px + vx * scale, py + vy * scale))
+    add_prism_to_bm(bm, uv_layer, cap_plinth, floor_z - 0.16, floor_z + 0.06, concrete_idx,
+                    limestone_idx, uv_scale=0.4, cladding_idx=limestone_idx)
 
-        if arcade_pts is not None:
-            # 首层内退 1.12m 形成深邃商业骑楼长廊！
-            arcade_top = floor_z + first_floor_h
-            add_prism_to_bm(bm, uv_layer, arcade_pts, floor_z, arcade_top, wall_idx, None, uv_scale=0.22)
-            # 骑楼上方厚重挑梁 + 二楼及以上恢复大轮廓实体（天然悬挑阴影极强！）
-            beam_bot = arcade_top - 0.52
-            add_prism_to_bm(bm, uv_layer, pts_xy, beam_bot, top_z, wall_idx, roof_idx, uv_scale=0.22)
-            # 骑楼天花板底面（朝下封口，避免抬头穿帮）
-            ceil_v = [bm.verts.new((px, py, beam_bot)) for px, py in reversed(pts_xy)]
-            add_box_uv_face(bm, ceil_v, concrete_idx, uv_layer, uv_scale=0.35)
-            # 沿原始外轮廓竖立厚重骑楼立柱（带石砌柱础 + 柱头线条）
-            n_out = len(pts_xy)
-            for i in range(n_out):
-                x0, y0 = pts_xy[i]
-                x1, y1 = pts_xy[(i + 1) % n_out]
-                elen = math.hypot(x1 - x0, y1 - y0)
-                if elen < 2.2:
-                    continue
-                dx, dy = (x1 - x0) / elen, (y1 - y0) / elen
-                in_nx, in_ny = -dy, dx
-                col_cnt = max(2, int(round(elen / 4.2)) + 1)
-                for ci in range(col_cnt):
-                    frac = ci / max(1, col_cnt - 1)
-                    # 首尾立柱微内移 0.28m 贴合转角
-                    pos_s = 0.28 + frac * max(0.0, elen - 0.56)
-                    px = x0 + dx * pos_s + in_nx * 0.26
-                    py = y0 + dy * pos_s + in_ny * 0.26
-                    cw = 0.26
-                    col_pts = [(px - cw, py - cw), (px + cw, py - cw), (px + cw, py + cw), (px - cw, py + cw)]
-                    add_prism_to_bm(bm, uv_layer, col_pts, floor_z, beam_bot + 0.04, wall_idx, None, uv_scale=0.3)
-                    # 柱础
-                    cw2 = 0.33
-                    b_pts = [(px - cw2, py - cw2), (px + cw2, py - cw2), (px + cw2, py + cw2), (px - cw2, py + cw2)]
-                    add_prism_to_bm(bm, uv_layer, b_pts, floor_z, floor_z + 0.52, plinth_idx, concrete_idx, uv_scale=0.4)
-                    # 柱头
-                    add_prism_to_bm(bm, uv_layer, b_pts, beam_bot - 0.24, beam_bot + 0.02, concrete_idx, concrete_idx, uv_scale=0.4)
-        else:
-            add_prism_to_bm(bm, uv_layer, pts_xy, floor_z, top_z, wall_idx, roof_idx, uv_scale=0.22)
+    if arcade_pts is not None:
+        arcade_top = floor_z + first_floor_h
+        beam_bot = arcade_top - 0.52
+        add_prism_to_bm(bm, uv_layer, arcade_pts, floor_z, arcade_top, wall_idx, None,
+                        uv_scale=0.22, cladding_idx=face_idx)
+        add_prism_to_bm(bm, uv_layer, pts_xy, beam_bot, top_z, wall_idx, roof_idx,
+                        uv_scale=0.22, cladding_idx=face_idx)
+        ceiling = [bm.verts.new((px, py, beam_bot)) for px, py in reversed(pts_xy)]
+        add_box_uv_face(bm, ceiling, concrete_idx, uv_layer, uv_scale=0.35)
+        for start, end in zip(pts_xy, pts_xy[1:] + pts_xy[:1]):
+            x0, y0 = start
+            x1, y1 = end
+            elen = math.hypot(x1 - x0, y1 - y0)
+            if elen < 2.2:
+                continue
+            dx, dy = (x1 - x0) / elen, (y1 - y0) / elen
+            col_cnt = max(2, int(round(elen / 4.2)) + 1)
+            for column in range(col_cnt):
+                pos_s = 0.28 + column / (col_cnt - 1) * (elen - 0.56)
+                px = x0 + dx * pos_s - dy * .26
+                py = y0 + dy * pos_s + dx * .26
+                pier = [(px - .26, py - .26), (px + .26, py - .26), (px + .26, py + .26), (px - .26, py + .26)]
+                collar = [(px - .33, py - .33), (px + .33, py - .33), (px + .33, py + .33), (px - .33, py + .33)]
+                add_prism_to_bm(bm, uv_layer, pier, floor_z, beam_bot + 0.04, wall_idx, None,
+                                uv_scale=0.3, cladding_idx=face_idx)
+                add_prism_to_bm(bm, uv_layer, collar, floor_z, floor_z + 0.52, plinth_idx,
+                                limestone_idx, uv_scale=0.4, cladding_idx=limestone_idx)
+                add_prism_to_bm(bm, uv_layer, collar, beam_bot - 0.24, beam_bot + 0.02, concrete_idx,
+                                limestone_idx, uv_scale=0.4, cladding_idx=limestone_idx)
+    else:
+        add_prism_to_bm(bm, uv_layer, pts_xy, floor_z, top_z, wall_idx, roof_idx,
+                        uv_scale=0.22, cladding_idx=face_idx)
 
     # 2. 双层深挑檐（突出 0.52m，白模侧光下轮廓极其硬朗！）
     cornice_pts = []
@@ -601,58 +765,12 @@ def build_single_building(bm, uv_layer, bld, mat_slots, terrain_grid, is_near: b
         out2 = 0.30 if d > 0.1 else 0.0
         cornice_pts.append((px + (vx / d) * out1 if d > 0.1 else px, py + (vy / d) * out1 if d > 0.1 else py))
         cornice_sub.append((px + (vx / d) * out2 if d > 0.1 else px, py + (vy / d) * out2 if d > 0.1 else py))
-    add_prism_to_bm(bm, uv_layer, cornice_sub, top_z - 0.36, top_z - 0.06, concrete_idx, None, uv_scale=0.4)
-    add_prism_to_bm(bm, uv_layer, cornice_pts, top_z - 0.08, top_z + 0.36, trim_idx, roof_idx, uv_scale=0.4)
+    add_prism_to_bm(bm, uv_layer, cornice_sub, top_z - 0.36, top_z - 0.06, concrete_idx, concrete_idx,
+                    uv_scale=0.4, bottom_mat_idx=concrete_idx)
+    add_prism_to_bm(bm, uv_layer, cornice_pts, top_z - 0.08, top_z + 0.36, trim_idx, roof_idx,
+                    uv_scale=0.4, bottom_mat_idx=trim_idx)
 
-    # 3. 立体丰富天际线屋顶（坡屋顶 + 工业天窗 + 商业退台阁楼 + 英雄地标八角塔楼与水族馆烟囱群）
-    if not is_crossover:
-        is_aquarium_hero = (math.hypot(center_x + 28.0, center_z + 40.0) < 95.0 and bld["area_m2"] > 360.0)
-        is_turret_hero = (is_near and not is_aquarium_hero and math.hypot(center_x - 25.0, center_z - 20.0) < 160.0
-                          and 180.0 < bld["area_m2"] < 900.0 and (b_hash % 9 == 0))
-        use_pitched = (roof_kind in ("gable_metal", "pitched_tile") or (b_hash % 3 == 0)) and len(pts_xy) <= 14 and not is_turret_hero
-        if use_pitched:
-            ridge_h = min(4.1, max(1.6, math.sqrt(bld["area_m2"]) * 0.17))
-            apex = bm.verts.new((cx, cy, top_z + 0.36 + ridge_h))
-            ring_v = [bm.verts.new((px, py, top_z + 0.34)) for px, py in cornice_pts]
-            n_r = len(ring_v)
-            r_mat = mat_slots["mat_metal_roof"] if style == "cannery_brick" else mat_slots["mat_tile_roof"]
-            for i in range(n_r):
-                j = (i + 1) % n_r
-                add_box_uv_face(bm, [ring_v[i], ring_v[j], apex], r_mat, uv_layer, uv_scale=0.22)
-            # 工业高侧采光天窗（Clerestory）
-            if style == "cannery_brick" and bld["area_m2"] > 340.0:
-                cl_pts = [(cx + (px - cx) * 0.45, cy + (py - cy) * 0.45) for px, py in pts_xy]
-                add_prism_to_bm(bm, uv_layer, cl_pts, top_z + ridge_h * 0.40, top_z + ridge_h * 0.92 + 1.35,
-                                upper_win_idx, r_mat, uv_scale=0.4)
-        else:
-            # 女儿墙 + 商业多层级退台阁楼（Setback Penthouse，显著提升城市天际线层次！）
-            parapet_pts = [(cx + (px - cx) * 0.94, cy + (py - cy) * 0.94) for px, py in pts_xy]
-            add_prism_to_bm(bm, uv_layer, parapet_pts, top_z + 0.34, top_z + 1.05, wall_idx, concrete_idx, uv_scale=0.3)
-            if bld["area_m2"] > 140.0:
-                set_pts = [(cx + (px - cx) * 0.62, cy + (py - cy) * 0.62) for px, py in pts_xy]
-                ph_h = 2.45 if bld["area_m2"] > 300.0 else 1.65
-                add_prism_to_bm(bm, uv_layer, set_pts, top_z + 1.0, top_z + 1.0 + ph_h, wall_idx, roof_idx, uv_scale=0.25)
-                set_cap = [(cx + (px - cx) * 0.66, cy + (py - cy) * 0.66) for px, py in pts_xy]
-                add_prism_to_bm(bm, uv_layer, set_cap, top_z + 0.92 + ph_h, top_z + 1.24 + ph_h, trim_idx, roof_idx, uv_scale=0.4)
-
-        # 英雄地标 2：蒙特雷湾水族馆标志性多排工业大烟囱群
-        if is_aquarium_hero or (bld.get("is_landmark") and style == "cannery_brick"):
-            chimney_offsets = [(-5.5, -2.5), (-1.8, -2.5), (1.8, -2.5), (5.5, -2.5), (-2.2, 2.5), (2.2, 2.5)] if is_aquarium_hero else [(-2.4, 0.0), (2.4, 0.0)]
-            for si, (ox, oy) in enumerate(chimney_offsets):
-                ch_pts = [(cx + ox + math.cos(a * math.tau / 10.0) * 0.62, cy + oy + math.sin(a * math.tau / 10.0) * 0.62) for a in range(10)]
-                ch_top = top_z + 8.5 + (si % 3) * 1.4
-                add_prism_to_bm(bm, uv_layer, ch_pts, top_z + 0.4, ch_top, mat_slots["mat_metal_roof"], trim_idx, uv_scale=0.5)
-                ring_pts = [(cx + ox + math.cos(a * math.tau / 10.0) * 0.78, cy + oy + math.sin(a * math.tau / 10.0) * 0.78) for a in range(10)]
-                add_prism_to_bm(bm, uv_layer, ring_pts, ch_top - 0.45, ch_top + 0.12, trim_idx, trim_idx, uv_scale=0.6)
-
-        # 英雄地标 3：主街转角八角尖顶塔楼
-        if is_turret_hero:
-            # 选最靠近 Cannery Row 方向的一个顶角建八角塔楼
-            best_v = min(pts_xy, key=lambda p: math.hypot(p[0], p[1]))
-            tx = best_v[0] * 0.68 + cx * 0.32
-            ty = best_v[1] * 0.68 + cy * 0.32
-            add_octagonal_turret(bm, uv_layer, tx, ty, top_z + 0.36, wall_idx, trim_idx,
-                                 mat_slots["mat_metal_roof"], store_idx, concrete_idx)
+    add_roof(bm, uv_layer, pts_xy, top_z, bld, b_hash, mat_slots, face_idx, is_near)
 
     # 4. 立面门窗、骑楼橱窗与发光店招：全城 657 栋 100% 覆盖（彻底告别 467 栋远景光板盒！）
     n = len(pts_xy)
@@ -717,7 +835,7 @@ def build_single_building(bm, uv_layer, bld, mat_slots, terrain_grid, is_near: b
 
         # 远景建筑（> 560m）：轻量但绝非光板盒！保留完整全楼层室内视差窗列 + 水平腰线
         if not is_near:
-            if not is_crossover and total_h >= 3.2:
+            if total_h >= 3.2:
                 max_fl_far = min(floors, 5)
                 for fl in range(0, max_fl_far):
                     wz0 = floor_z + fl * 3.35 + 0.78
@@ -745,7 +863,7 @@ def build_single_building(bm, uv_layer, bld, mat_slots, terrain_grid, is_near: b
 
         # === 核心区（<= 560m）电影级全三维精雕 ===
         # 厚重水平楼层腰线 + 突出罗马壁柱
-        if not is_crossover and total_h >= 5.2 and edge_len >= 5.0:
+        if total_h >= 5.2 and edge_len >= 5.0:
             belt_z = floor_z + first_floor_h - 0.12
             if belt_z + 0.34 < top_z - 0.5:
                 bp0 = Vector((x0, y0, belt_z))
@@ -763,20 +881,20 @@ def build_single_building(bm, uv_layer, bld, mat_slots, terrain_grid, is_near: b
                                Vector((pp0.x, pp0.y, top_z - 0.28)), out_n, 0.20, wall_idx, 0.25)
 
         # 首层骑楼外沿横排发光灯箱 + 彩色斜遮阳棚
-        if not is_crossover and arcade_pts is not None and edge_len >= 5.5:
+        if arcade_pts is not None and edge_len >= 5.5:
             sign_w = min(3.4, edge_len * 0.44)
             smid = edge_len * 0.5
             sp0 = Vector((x0 + dir_x * (smid - sign_w * 0.5), y0 + dir_y * (smid - sign_w * 0.5), floor_z + first_floor_h - 0.42))
             sp1 = Vector((x0 + dir_x * (smid + sign_w * 0.5), y0 + dir_y * (smid + sign_w * 0.5), floor_z + first_floor_h - 0.42))
             add_sign_tile_box(bm, uv_layer, sp0, sp1, sp1 + Vector((0, 0, 0.76)), sp0 + Vector((0, 0, 0.76)),
-                              out_n, 0.24, trim_idx, sign_idx, (b_hash + i * 3) % 16)
+                              out_n, 0.24, trim_idx, sign_idx, (b_hash + i * 3) % len(SHOP_SIGNS))
             if (b_hash + i) % 2 == 0:
                 aw_z = floor_z + first_floor_h - 0.48
                 add_slanted_awning(bm, uv_layer, x0 + dir_x * 0.6, y0 + dir_y * 0.6,
                                    x1 - dir_x * 0.6, y1 - dir_y * 0.6, aw_z, out_n, 1.15, 0.62, awning_idx)
 
         # 非骑楼核心建筑的首层：深凹 0.26m 落地商铺橱窗 + 实木大门 + 发光招牌 + 斜遮阳棚
-        if not is_crossover and arcade_pts is None and total_h >= 3.4 and edge_len >= 4.4:
+        if arcade_pts is None and total_h >= 3.4 and edge_len >= 4.4:
             bay_w = 3.15
             count = min(9, max(1, int((edge_len - 0.9) // bay_w)))
             margin = (edge_len - count * bay_w) * 0.5
@@ -802,7 +920,7 @@ def build_single_building(bm, uv_layer, bld, mat_slots, terrain_grid, is_near: b
                             sp0 = Vector((dp0.x - dir_x * 0.45, dp0.y - dir_y * 0.45, dz1 + 0.14))
                             sp1 = Vector((dp1.x + dir_x * 0.45, dp1.y + dir_y * 0.45, dz1 + 0.14))
                             add_sign_tile_box(bm, uv_layer, sp0, sp1, sp1 + Vector((0, 0, 0.66)), sp0 + Vector((0, 0, 0.66)),
-                                              out_n, 0.22, trim_idx, sign_idx, (b_hash + i * 5 + k) % 16)
+                                              out_n, 0.22, trim_idx, sign_idx, (b_hash + i * 5 + k) % len(SHOP_SIGNS))
                     continue
                 wz0 = floor_z + 0.40
                 wz1 = min(floor_z + 2.85, top_z - 0.65)
@@ -818,18 +936,15 @@ def build_single_building(bm, uv_layer, bld, mat_slots, terrain_grid, is_near: b
                     add_slanted_awning(bm, uv_layer, p3.x, p3.y, p2.x, p2.y, wz1 + 0.38, out_n, 1.05, 0.58, awning_idx)
 
         # 二层及以上：0.24m 真凹窗井 + 挑檐铁艺小阳台 + 竖排外挑双面发光商业灯箱！
-        base_upper = floor_z
-        max_fl = 1 if is_crossover else min(floors, 5)
-        start_fl = 0 if is_crossover else 1
-        for fl in range(start_fl, max_fl):
-            wz0 = (base_upper + 0.65) if is_crossover else (base_upper + first_floor_h + (fl - 1) * 3.35 + 0.68)
+        for fl in range(1, min(floors, 5)):
+            wz0 = floor_z + first_floor_h + (fl - 1) * 3.35 + 0.68
             wz1 = wz0 + 1.68
             if wz1 > top_z - 0.50:
                 break
             bay_w = 2.85
             count = min(9, max(1, int((edge_len - 1.0) // bay_w)))
             margin = (edge_len - count * bay_w) * 0.5
-            has_balcony = (not is_crossover) and (fl == 1) and ((b_hash + i) % 2 == 0) and (edge_len >= 7.0)
+            has_balcony = fl == 1 and (b_hash + i) % 2 == 0 and edge_len >= 7.0
             for k in range(count):
                 s0 = margin + k * bay_w + 0.46
                 s1 = s0 + 1.56
@@ -844,14 +959,14 @@ def build_single_building(bm, uv_layer, bld, mat_slots, terrain_grid, is_near: b
                                 p1 + Vector((dir_x * 0.22, dir_y * 0.22, -0.22)), out_n, concrete_idx, trim_idx)
 
         # 二楼外挑竖排侧挂发光招牌灯箱（每条长临街面挂 1-2 块，商业街夜晚纵深感直接炸裂！）
-        if not is_crossover and total_h >= 6.4 and edge_len >= 7.5:
+        if total_h >= 6.4 and edge_len >= 7.5:
             sign_z = floor_z + first_floor_h + 0.55
             if sign_z + 1.9 < top_z - 0.3:
                 slots = [0.22, 0.78] if edge_len >= 16.0 else [0.25 if (b_hash + i) % 2 == 0 else 0.75]
                 for si, frac in enumerate(slots):
                     anchor = Vector((x0 + dir_x * (edge_len * frac), y0 + dir_y * (edge_len * frac), sign_z))
                     add_projecting_sign(bm, uv_layer, anchor, out_n, wall_right, trim_idx, sign_idx,
-                                        (b_hash + i * 7 + si * 5) % 16, height=1.78, width=0.78)
+                                        (b_hash + i * 7 + si * 5) % len(SHOP_SIGNS), height=1.78, width=0.78)
 
 
 def attach_materials(obj, mat_lib):
@@ -949,11 +1064,187 @@ def coastal_visual_height(x, z, raw_height, land_polygons):
     return land_height + (seabed_height - land_height) * blend * blend * (3.0 - 2.0 * blend)
 
 
+def sidewalk_width(road):
+    return 2.4 if road["is_cannery_corridor"] else 1.6
+
+
+def clip_polygon(points, signed_distance):
+    """按有向直线裁剪多边形，同时插值顶点高度。"""
+    if not points:
+        return []
+    clipped = []
+    start = points[-1]
+    start_distance = signed_distance(start)
+    for end in points:
+        end_distance = signed_distance(end)
+        if (start_distance >= 0) != (end_distance >= 0):
+            portion = start_distance / (start_distance - end_distance)
+            clipped.append(tuple(a + (b - a) * portion for a, b in zip(start, end)))
+        if end_distance >= 0:
+            clipped.append(end)
+        start, start_distance = end, end_distance
+    return clipped
+
+
+def compiled_seam_triangles(roads):
+    """与 Godot 的同名道路补缝使用相同范围与高程。"""
+    endpoints = []
+    for road in roads:
+        points = road["points"]
+        if len(points) < 2:
+            continue
+        for end, toward in ((points[0], points[1]), (points[-1], points[-2])):
+            at = godot_to_blender(*end)
+            direction = (godot_to_blender(*toward) - at).to_2d().normalized()
+            endpoints.append((road, at, direction))
+    for index, (road, at, inward) in enumerate(endpoints):
+        for other, end, other_inward in endpoints[index + 1:]:
+            if road["id"] == other["id"] or road["name"] != other["name"]:
+                continue
+            if tuple(math.floor(value * 2 + .5) for value in at) == tuple(math.floor(value * 2 + .5) for value in end):
+                continue
+            delta = end - at
+            axis = delta.to_2d().normalized()
+            if delta.length_squared > 25 or inward.dot(axis) > -.72 or other_inward.dot(axis) < .72:
+                continue
+            half_w = min(road["width"], other["width"]) * .5
+            right = Vector((axis.y * half_w, -axis.x * half_w, 0))
+            lift = Vector((0, 0, .019))
+            a, b, c, d = at - right + lift, at + right + lift, end + right + lift, end - right + lift
+            yield tuple(a), tuple(b), tuple(c)
+            yield tuple(a), tuple(c), tuple(d)
+
+
+def visual_terrain_heights(terrain, roads, land, junctions, segments, paved_triangles):
+    """按道路距离压低地形，并用铺装三角形校验坡面插值。"""
+    ox, oz = terrain["origin_xz"]
+    oy = -oz
+    step = terrain["step"]
+    nx, nz = terrain["nx"], terrain["nz"]
+    drops = [[0.0] * nx for _ in range(nz)]
+
+    def grid_bounds(min_x, max_x, min_y, max_y, cells=False):
+        low = math.floor if cells else math.ceil
+        return (
+            range(max(0, low((oy - max_y) / step)), min(nz - cells - 1, math.floor((oy - min_y) / step)) + 1),
+            range(max(0, low((min_x - ox) / step)), min(nx - cells - 1, math.floor((max_x - ox) / step)) + 1),
+        )
+
+    for r_idx, x0, y0, x1, y1, half_w in segments:
+        radius = half_w + sidewalk_width(roads[r_idx]) + 1.8
+        reach = radius + step
+        rows, cols = grid_bounds(min(x0, x1) - reach, max(x0, x1) + reach,
+                                  min(y0, y1) - reach, max(y0, y1) + reach)
+        dx, dy = x1 - x0, y1 - y0
+        length_sq = dx * dx + dy * dy
+        for row in rows:
+            y = oy - row * step
+            for col in cols:
+                x = ox + col * step
+                part = max(0.0, min(1.0, ((x - x0) * dx + (y - y0) * dy) / length_sq)) if length_sq else 0.0
+                distance = math.hypot(x - x0 - dx * part, y - y0 - dy * part)
+                blend = max(0.0, min(1.0, (reach - distance) / step))
+                drops[row][col] = max(drops[row][col], ROAD_TERRAIN_DROP_M * blend ** 2 * (3 - 2 * blend))
+    for x0, y0, _, radius in junctions:
+        reach = radius + 1.8 + step
+        rows, cols = grid_bounds(x0 - reach, x0 + reach, y0 - reach, y0 + reach)
+        for row in rows:
+            for col in cols:
+                distance = math.hypot(ox + col * step - x0, oy - row * step - y0)
+                blend = max(0.0, min(1.0, (reach - distance) / step))
+                drops[row][col] = max(drops[row][col], ROAD_TERRAIN_DROP_M * blend ** 2 * (3 - 2 * blend))
+
+    heights = [[coastal_visual_height(ox + col * step, oz + row * step, height, land) - drops[row][col]
+                for col, height in enumerate(line)] for row, line in enumerate(terrain["heights"])]
+    corrections = [[0.0] * nx for _ in range(nz)]
+    comparisons = 0
+    for triangle in paved_triangles:
+        xs, ys, _ = zip(*triangle)
+        rows, cols = grid_bounds(min(xs), max(xs), min(ys), max(ys), cells=True)
+        for row in rows:
+            y0 = oy - row * step
+            for col in cols:
+                x0 = ox + col * step
+                cell = clip_polygon(triangle, lambda p: p[0] - x0)
+                cell = clip_polygon(cell, lambda p: x0 + step - p[0])
+                cell = clip_polygon(cell, lambda p: y0 - p[1])
+                cell = clip_polygon(cell, lambda p: p[1] - y0 + step)
+                if len(cell) < 3:
+                    continue
+                a, b = heights[row][col], heights[row][col + 1]
+                d, c = heights[row + 1][col], heights[row + 1][col + 1]
+                for lower, outer, refs in (
+                    (True, d, ((row, col), (row + 1, col), (row + 1, col + 1))),
+                    (False, b, ((row, col), (row, col + 1), (row + 1, col + 1))),
+                ):
+                    sign = 1 if lower else -1
+                    overlap = clip_polygon(cell, lambda p: sign * (x0 - p[0] + y0 - p[1]))
+                    if len(overlap) < 3:
+                        continue
+                    comparisons += 1
+                    needed = 0.0
+                    for x, y, h in overlap:
+                        across, down = (x - x0) / step, (y0 - y) / step
+                        near, far = (across, down) if lower else (down, across)
+                        ground = a * (1 - far) + outer * (far - near) + c * near
+                        needed = max(needed, ground - h + .012)
+                    for rr, cc in refs:
+                        corrections[rr][cc] = max(corrections[rr][cc], needed)
+    adjusted = sum(value > 0.0 for line in corrections for value in line)
+    greatest = max(max(line) for line in corrections)
+    print(f"[BLENDER] 路面和地形三角面对比 {comparisons} 次，补正顶点 {adjusted} 个，最大补正 {greatest:.3f} 米")
+    return [[height - correction for height, correction in zip(line, delta)] for line, delta in zip(heights, corrections)]
+
+
+def add_sidewalk_shell(bm, uv_layer, outline, lower_outline, side, top_idx, skirt_idx):
+    upper = [bm.verts.new(point) for point in outline]
+    lower = [bm.verts.new(point) for point in lower_outline]
+    faces = [
+        ([upper[key] for key in (0, 1, 4, 5)], top_idx),
+        ([upper[key] for key in (1, 2, 3, 4)], top_idx),
+        ([lower[key] for key in (5, 4, 1, 0)], skirt_idx),
+        ([lower[key] for key in (4, 3, 2, 1)], skirt_idx),
+    ]
+    for edge in range(6):
+        after = (edge + 1) % 6
+        faces.append(([lower[edge], lower[after], upper[after], upper[edge]], skirt_idx))
+    for verts, material in faces:
+        add_box_uv_face(bm, verts if side > 0 else verts[::-1], material, uv_layer)
+
+
+def sidewalk_foundation_depth(outline, terrain, heights):
+    """沿裙底与地形三角网的交点检查空隙，陡坡处补做石砌基础。"""
+    ox, oz = terrain["origin_xz"]
+    step = terrain["step"]
+    nx, nz = terrain["nx"], terrain["nz"]
+    depth = 0.0
+    for start, end in zip(outline, outline[1:] + outline[:1]):
+        a = ((start.x - ox) / step, (-start.y - oz) / step)
+        b = ((end.x - ox) / step, (-end.y - oz) / step)
+        cuts = [0.0, 1.0]
+        for first, last in (*zip(a, b), (a[0] - a[1], b[0] - b[1])):
+            if first == last:
+                continue
+            low, high = sorted((first, last))
+            cuts.extend((line - first) / (last - first) for line in range(math.floor(low) + 1, math.ceil(high)))
+        for portion in cuts:
+            gx, gz = (min(limit - 1, max(0, first + (last - first) * portion))
+                      for first, last, limit in zip(a, b, (nx, nz)))
+            col, row = min(int(gx), nx - 2), min(int(gz), nz - 2)
+            u, v = gx - col, gz - row
+            near, far = min(u, v), max(u, v)
+            outer = heights[row + 1][col] if u <= v else heights[row][col + 1]
+            ground = heights[row][col] * (1 - far) + outer * (far - near) + heights[row + 1][col + 1] * near
+            bottom = start.z + (end.z - start.z) * portion
+            depth = max(depth, bottom - ground + .045)
+    return depth
+
+
 def build_terrain_and_roads_glb(terrain_grid, roads, intersections, land_polygons):
     """
     导出单一权威地形与道路底座：
       1. `MontereyDriveSurface`：4m 压印道路高程的单一连续光滑可骑行碰撞网（零台阶、零双层夹心）；
-      2. `MontereyTerrain`：视觉滨海地形底座（略微下沉 0.03m 防与视觉沥青 Z-fighting）；
+      2. `MontereyTerrain`：独立下凹、与铺装三角面校验的滨海视觉地形；
       3. `MontereyRoads`：纯视觉高精沥青路面 + 路口融合广场圆盘 + 白色斑马线 + 路口已裁剪的 6.5cm 45° 斜倒角路缘与人行道 + 海滨观景木护栏！
     """
     clear_scene()
@@ -994,42 +1285,11 @@ def build_terrain_and_roads_glb(terrain_grid, roads, intersections, land_polygon
     cbm.to_mesh(col_mesh)
     cbm.free()
 
-    # 2. 视觉地形网格 `MontereyTerrain`，陆地贴合承重面，海侧单独下沉。
+    # 保持导出节点顺序，待铺装完成后生成视觉地形。
     t_mesh = bpy.data.meshes.new("MontereyTerrainMesh")
     t_obj = bpy.data.objects.new("MontereyTerrain", t_mesh)
     bpy.context.collection.objects.link(t_obj)
     t_slots = attach_materials(t_obj, mat_lib)
-
-    bm = bmesh.new()
-    uv_layer = bm.loops.layers.uv.new("UVMap")
-    stride = 2
-    grid_v = []
-    rows_idx = list(range(0, nz, stride))
-    cols_idx = list(range(0, nx, stride))
-    for rz in rows_idx:
-        row_v = []
-        z_g = oz + rz * step
-        for cx in cols_idx:
-            x_g = ox + cx * step
-            h = coastal_visual_height(x_g, z_g, heights[rz][cx], land_polygons)
-            row_v.append(bm.verts.new((x_g, -z_g, h)))
-        grid_v.append(row_v)
-
-    rock_idx = t_slots["mat_terrain_coast"]
-    for r in range(len(grid_v) - 1):
-        for c in range(len(grid_v[0]) - 1):
-            v00, v10 = grid_v[r][c], grid_v[r][c + 1]
-            v11, v01 = grid_v[r + 1][c + 1], grid_v[r + 1][c]
-            try:
-                f = bm.faces.new([v00, v01, v11, v10])
-                f.material_index = rock_idx
-                for lp in f.loops:
-                    lp[uv_layer].uv = (lp.vert.co.x * 0.08, lp.vert.co.y * 0.08)
-            except ValueError:
-                pass
-    bm.normal_update()
-    bm.to_mesh(t_mesh)
-    bm.free()
 
     # 3. 纯视觉高精道路 + 路口融合广场圆盘 + 白色斑马线 + 路口已裁剪的 45° 缓坡低矮视觉路缘与人行道 + 海滨木护栏
     r_mesh = bpy.data.meshes.new("MontereyRoadsMesh")
@@ -1041,6 +1301,8 @@ def build_terrain_and_roads_glb(terrain_grid, roads, intersections, land_polygon
     ruv = rbm.loops.layers.uv.new("UVMap")
     asph_idx = r_slots["mat_asphalt"]
     walk_idx = r_slots["mat_paver"]
+    skirt_idx = r_slots["mat_stone_plinth"]
+    foundation_idx = r_slots["mat_sidewalk_foundation"]
     yel_idx = r_slots["mat_road_mark_yellow"]
     wht_idx = r_slots["mat_road_mark_white"]
     wood_idx = r_slots["mat_wood"]
@@ -1049,6 +1311,7 @@ def build_terrain_and_roads_glb(terrain_grid, roads, intersections, land_polygon
     junc_list, seg_list = build_road_spatial_index(roads, intersections)
     curb_skipped = 0
     curb_kept = 0
+    skirt_edges = []
 
     # 3a. 先为所有交叉路口铺设圆润平滑的融合沥青广场圆盘（消除路口路面接缝）
     for jx, jy, jz, jr in junc_list:
@@ -1079,7 +1342,7 @@ def build_terrain_and_roads_glb(terrain_grid, roads, intersections, land_polygon
         if len(pts) < 2:
             continue
         half_w = rd["width"] * 0.5
-        walk_w = 2.4 if rd["is_cannery_corridor"] else 1.6
+        walk_w = sidewalk_width(rd)
         curb_h = 0.065   # 视觉低矮 6.5cm 缓坡路缘，绝不突兀
         bevel_w = 0.22   # 45° 斜坡路缘过渡宽度
         is_primary = rd["highway"] in ("primary", "secondary", "tertiary") or rd["is_cannery_corridor"]
@@ -1203,33 +1466,18 @@ def build_terrain_and_roads_glb(terrain_grid, roads, intersections, land_polygon
                     continue
                 curb_kept += 1
 
-                # 45° 斜倒角低矮纯视觉路缘（仅 6.5cm 高）+ 平整人行道 + 外缘斜裙贴地
+                # 人行道采用封闭厚壳，石砌外沿垂直向下 45 厘米。
                 inner_b0 = p0 + r0 * (side * half_w) + lift
                 inner_b1 = p1 + r1 * (side * half_w) + lift
                 bevel_t0 = p0 + r0 * (side * (half_w + bevel_w)) + lift + Vector((0.0, 0.0, curb_h))
                 bevel_t1 = p1 + r1 * (side * (half_w + bevel_w)) + lift + Vector((0.0, 0.0, curb_h))
                 outer_t0 = p0 + r0 * (side * (half_w + walk_w)) + lift + Vector((0.0, 0.0, curb_h))
                 outer_t1 = p1 + r1 * (side * (half_w + walk_w)) + lift + Vector((0.0, 0.0, curb_h))
-                skirt_0 = p0 + r0 * (side * (half_w + walk_w + 0.55)) + Vector((0.0, 0.0, -0.04))
-                skirt_1 = p1 + r1 * (side * (half_w + walk_w + 0.55)) + Vector((0.0, 0.0, -0.04))
-
-                if side > 0:
-                    w_bevel = [rbm.verts.new(inner_b0), rbm.verts.new(bevel_t0), rbm.verts.new(bevel_t1), rbm.verts.new(inner_b1)]
-                    w_top = [rbm.verts.new(bevel_t0), rbm.verts.new(outer_t0), rbm.verts.new(outer_t1), rbm.verts.new(bevel_t1)]
-                    w_skirt = [rbm.verts.new(outer_t0), rbm.verts.new(skirt_0), rbm.verts.new(skirt_1), rbm.verts.new(outer_t1)]
-                else:
-                    w_bevel = [rbm.verts.new(bevel_t0), rbm.verts.new(inner_b0), rbm.verts.new(inner_b1), rbm.verts.new(bevel_t1)]
-                    w_top = [rbm.verts.new(outer_t0), rbm.verts.new(bevel_t0), rbm.verts.new(bevel_t1), rbm.verts.new(outer_t1)]
-                    w_skirt = [rbm.verts.new(skirt_0), rbm.verts.new(outer_t0), rbm.verts.new(outer_t1), rbm.verts.new(skirt_1)]
-
-                for face_v in (w_bevel, w_top, w_skirt):
-                    try:
-                        wf = rbm.faces.new(face_v)
-                        wf.material_index = walk_idx
-                        for lp in wf.loops:
-                            lp[ruv].uv = (lp.vert.co.x * 0.25, lp.vert.co.y * 0.25)
-                    except ValueError:
-                        pass
+                outline = [inner_b0, bevel_t0, outer_t0, outer_t1, bevel_t1, inner_b1]
+                down = Vector((0, 0, SIDEWALK_SKIRT_DEPTH_M))
+                lower = [point - down for point in outline]
+                add_sidewalk_shell(rbm, ruv, outline, lower, side, walk_idx, skirt_idx)
+                skirt_edges.append((lower, side))
 
                 # 靠海一侧自动生成加州海滨木桩观景护栏（外侧 10m 处海拔 < 1.2m 判定为临海侧）
                 if rd["is_cannery_corridor"] and seg_len >= 2.0:
@@ -1250,7 +1498,42 @@ def build_terrain_and_roads_glb(terrain_grid, roads, intersections, land_polygon
 
     rbm.normal_update()
     rbm.to_mesh(r_mesh)
+
+    r_mesh.calc_loop_triangles()
+    paved_triangles = [tuple(tuple(r_mesh.vertices[index].co) for index in tri.vertices)
+                       for tri in r_mesh.loop_triangles if tri.material_index in (asph_idx, walk_idx)]
+    paved_triangles.extend(compiled_seam_triangles(roads))
+    visual_heights = visual_terrain_heights(terrain_grid, roads, land_polygons, junc_list, seg_list, paved_triangles)
+    foundations = 0
+    for outline, side in skirt_edges:
+        depth = sidewalk_foundation_depth(outline, terrain_grid, visual_heights)
+        if depth <= 0.0:
+            continue
+        foundations += 1
+        lower = [point - Vector((0, 0, max(depth, .045))) for point in outline]
+        add_sidewalk_shell(rbm, ruv, outline, lower, side, foundation_idx, foundation_idx)
+    rbm.normal_update()
+    rbm.to_mesh(r_mesh)
     rbm.free()
+    print(f"[BLENDER] 为 {foundations} 段陡坡人行道补做埋入地形的石砌基础")
+
+    bm = bmesh.new()
+    uv_layer = bm.loops.layers.uv.new("UVMap")
+    grid_v = [[bm.verts.new((ox + col * step, -oz - row * step, h)) for col, h in enumerate(line)]
+              for row, line in enumerate(visual_heights)]
+    rock_idx = t_slots["mat_terrain_coast"]
+    for row in range(nz - 1):
+        for col in range(nx - 1):
+            v00, v10 = grid_v[row][col:col + 2]
+            v01, v11 = grid_v[row + 1][col:col + 2]
+            for triangle in ([v00, v01, v11], [v00, v11, v10]):
+                face = bm.faces.new(triangle)
+                face.material_index = rock_idx
+                for loop in face.loops:
+                    loop[uv_layer].uv = (loop.vert.co.x * .08, loop.vert.co.y * .08)
+    bm.normal_update()
+    bm.to_mesh(t_mesh)
+    bm.free()
 
     bpy.ops.object.select_all(action="DESELECT")
     col_obj.select_set(True)
@@ -1312,13 +1595,145 @@ def build_building_chunks(buildings, terrain_grid):
             "size_kb": size_kb,
         })
 
-    print(f"[BLENDER] 已导出 {len(exported)} 个 M4 电影级精雕建筑分块 GLB，总大小 {sum(e['size_kb'] for e in exported)/1024.0:.2f} MB")
+    print(f"[BLENDER] 已导出 {len(exported)} 个建筑分块 GLB，总大小 {sum(e['size_kb'] for e in exported)/1024.0:.2f} MB")
     return exported
+
+
+def footprint_overlaps_traffic(footprint, streets):
+    """判定脚印是否沿车道中心侵占足够长度，保留仅贴近路缘的建筑。"""
+    points = [(x, -z) for x, z in footprint]
+    area = abs(polygon_area_2d(points))
+    if area < .04:
+        return True
+    xs, ys = zip(*points)
+    min_x, max_x, min_y, max_y = min(xs), max(xs), min(ys), max(ys)
+    intrusions = {}
+    for road, x0, y0, x1, y1, half_w in streets:
+        width = half_w * .65
+        if (max_x < min(x0, x1) - width or min_x > max(x0, x1) + width
+                or max_y < min(y0, y1) - width or min_y > max(y0, y1) + width):
+            continue
+        dx, dy = x1 - x0, y1 - y0
+        length = math.hypot(dx, dy)
+        if length < .1:
+            continue
+        dx, dy = dx / length, dy / length
+        projected = [((x - x0) * dx + (y - y0) * dy, (y - y0) * dx - (x - x0) * dy) for x, y in points]
+        segment = clip_polygon(projected, lambda p: p[0])
+        segment = clip_polygon(segment, lambda p: length - p[0])
+        center_band = clip_polygon(clip_polygon(segment, lambda p: p[1] + .35), lambda p: .35 - p[1])
+        lane_band = clip_polygon(clip_polygon(segment, lambda p: p[1] + width), lambda p: width - p[1])
+        core, lane = intrusions.get(road, (0.0, 0.0))
+        intrusions[road] = (core + abs(polygon_area_2d(center_band)), lane + abs(polygon_area_2d(lane_band)))
+    return any(core >= 4.0 or (core >= .7 and lane >= area * .15) or lane >= area * .60
+               for core, lane in intrusions.values())
+
+
+def add_historic_crossover(bm, uv_layer, center_xz, terrain, streets, junctions, mats):
+    target = Vector((center_xz[0], -center_xz[1]))
+    nearest = None
+    for _, x0, y0, x1, y1, half_width in streets:
+        start, end = Vector((x0, y0)), Vector((x1, y1))
+        delta = end - start
+        if delta.length_squared < 0.01:
+            continue
+        fraction = max(0.0, min(1.0, (target - start).dot(delta) / delta.length_squared))
+        point = start + delta * fraction
+        distance = (point - target).length_squared
+        if nearest is None or distance < nearest[0]:
+            nearest = distance, point, delta.normalized(), half_width
+    _, center, along, half_width = nearest
+    span = Vector((along.y, -along.x))
+    beam_depth = 1.97
+
+    # 柱墩的外包圆避开全部分段车道和相交道路口。
+    pier_radius = math.hypot(.83, 1.12)
+    pier_offsets = []
+    for side in (-1, 1):
+        for step in range(80):
+            offset = side * (half_width + pier_radius + .35 + step * .15)
+            at = center + span * offset
+            if not point_conflicts_with_road_or_junction(at.x, at.y, -1, [], streets, pad=pier_radius + .22):
+                if all((at - Vector((x, y))).length >= radius + pier_radius + .15
+                       for x, y, _, radius in junctions):
+                    pier_offsets.append(offset)
+                    break
+        else:
+            raise ValueError(f"连廊缺少道路外的柱墩落点：{center_xz}")
+
+    left, right = pier_offsets[0] - .86, pier_offsets[1] + .86
+    corners = oriented_rectangle(center, span, along, left, right, -beam_depth, beam_depth)
+    # 双线性格点可包络跨路范围内的承重三角面，额外保留 15 厘米裕量。
+    grid_x, grid_z = terrain["origin_xz"]
+    grid_step = terrain["step"]
+    min_x = math.floor((min(x for x, _ in corners) - grid_x) / grid_step)
+    max_x = math.ceil((max(x for x, _ in corners) - grid_x) / grid_step)
+    min_z = math.floor((-max(y for _, y in corners) - grid_z) / grid_step)
+    max_z = math.ceil((-min(y for _, y in corners) - grid_z) / grid_step)
+    road_max = max(
+        sample_grid_height(terrain, grid_x + col * grid_step, grid_z + row * grid_step)
+        for col in range(min_x, max_x + 1) for row in range(min_z, max_z + 1)
+    )
+    underside = road_max + CROSSOVER_CLEARANCE_M
+    deck = underside + .60
+    eave = deck + 2.82
+    brick, limestone = mats["mat_brick"], mats["face_limestone"]
+    warm_brick = mats["face_brick"]
+    iron, structural = mats["roof_iron"], mats["mat_trim"]
+
+    def box(start, end, back, front, bottom, top, material, cladding=None, collide_bottom=False):
+        rect = oriented_rectangle(center, span, along, start, end, back, front)
+        add_prism_to_bm(bm, uv_layer, rect, bottom, top, material, cladding if cladding is not None else material,
+                        cladding_idx=cladding, bottom_mat_idx=material if collide_bottom else None)
+
+    for offset in pier_offsets:
+        footing = oriented_rectangle(center, span, along, offset - .83, offset + .83, -1.12, 1.12)
+        ground = [sample_grid_height(terrain, x, -y) for x, y in footing]
+        box(offset - .83, offset + .83, -1.12, 1.12, min(ground) - .55, max(ground) + .44,
+            mats["mat_stone_plinth"], limestone)
+        box(offset - .64, offset + .64, -.94, .94, max(ground) + .38, deck, brick, warm_brick)
+        for level in (max(ground) + .50, underside - .27):
+            box(offset - .73, offset + .73, -1.03, 1.03, level, level + .14,
+                mats["mat_stone_plinth"], limestone)
+
+    for order in (-1, 1):
+        girder = order * 1.58
+        for bottom in (underside, underside + .43):
+            box(left, right, girder - .24, girder + .24, bottom, bottom + .11,
+                structural, iron, collide_bottom=True)
+        box(left, right, girder - .075, girder + .075, underside + .08, underside + .47, structural, iron)
+    box(left, right, -1.86, 1.86, underside + .51, deck + .12, structural, iron, collide_bottom=True)
+    box(left, right, -1.76, 1.76, deck + .11, deck + .61, brick, warm_brick)
+    box(left, right, -1.80, 1.80, eave - .36, eave, brick, warm_brick)
+    box(left - .14, right + .14, -beam_depth, beam_depth, eave, eave + .16, mats["roof_slate"], collide_bottom=True)
+    for offset in (left + .16, right - .16):
+        box(offset - .16, offset + .16, -1.76, 1.76, deck + .57, eave - .30, brick, warm_brick)
+
+    bays = max(4, round((right - left) / 2.03))
+    bay_w = (right - left) / bays
+    for index in range(bays):
+        start = left + index * bay_w
+        for side in (-1, 1):
+            edge = side * 1.76
+            normal = Vector((along.x * side, along.y * side, 0))
+            if index:
+                box(start - .12, start + .12, edge - .10, edge + .10,
+                    deck + .55, eave - .32, brick, warm_brick)
+            glass = []
+            for width, height in ((.19, .68), (bay_w - .19, .68), (bay_w - .19, 2.40), (.19, 2.40)):
+                point = center + span * (start + width) + along * edge
+                glass.append(Vector((point.x, point.y, deck + height)))
+            if side > 0:
+                glass = [glass[1], glass[0], glass[3], glass[2]]
+            add_recessed_window(bm, uv_layer, *glass, normal, warm_brick, iron, limestone,
+                                mats["mat_window_warm"], float(index * 11 + (19 if side > 0 else 0)), v_div=1, h_div=1)
+    print(f"[BLENDER] 历史连廊 {center_xz}：通车净空 ≥ {CROSSOVER_CLEARANCE_M:.2f} 米，"
+          f"柱墩内缘间距 {pier_offsets[1] - pier_offsets[0] - 1.66:.2f} 米")
 
 
 def add_cannery_arch(bm, uv_layer, center_xz, yaw: float, road_half_w: float,
                      terrain_grid, mat_slots, sign_tile: int = 0):
-    """在 Cannery Row 主干道架设复古铁艺霓虹地标跨街拱门（净空 5.4m 绝不挡车）"""
+    """在 Cannery Row 主干道架设复古铁艺霓虹跨街拱门。"""
     gx, gz = center_xz
     # Godot yaw：forward = (-sin(yaw), -cos(yaw)) in XZ；转换到 Blender XY=(x, -z)
     fwd_x = -math.sin(yaw)
@@ -1333,7 +1748,7 @@ def add_cannery_arch(bm, uv_layer, center_xz, yaw: float, road_half_w: float,
     g_center = sample_grid_height(terrain_grid, gx, gz)
     g_l = sample_grid_height(terrain_grid, gx - right_x * span_half, gz + right_y * span_half)
     g_r = sample_grid_height(terrain_grid, gx + right_x * span_half, gz - right_y * span_half)
-    clear_z = max(g_center, g_l, g_r) + 5.45
+    clear_z = max(g_center, g_l, g_r) + CROSSOVER_CLEARANCE_M
 
     plinth_idx = mat_slots["mat_stone_plinth"]
     trim_idx = mat_slots["mat_trim"]
@@ -1370,7 +1785,7 @@ def add_cannery_arch(bm, uv_layer, center_xz, yaw: float, road_half_w: float,
             add_oriented_box(px - 0.42, px + 0.42, -0.38, 0.38, hz, hz + 0.16, trim_idx, 0.7)
         add_oriented_box(px - 0.22, px + 0.22, -0.22, 0.22, clear_z + 2.48, clear_z + 2.95, neon_idx, 1.0)
 
-    # 2. 双层优雅弧形跨街铁艺钢桁架（12 段拱弧，下弦净空 5.45m，拱顶高达 +2.4m！）
+    # 双层十二段跨街弧形钢桁架。
     segs = 12
     for i in range(segs):
         t0 = -1.0 + 2.0 * i / segs
@@ -1394,18 +1809,19 @@ def add_cannery_arch(bm, uv_layer, center_xz, yaw: float, road_half_w: float,
     board_hw = min(3.4, span_half * 0.62)
     bz0 = clear_z + 1.05
     bz1 = clear_z + 2.55
-    bp0 = local_pt(-board_hw, -0.18, bz0)
-    bp1 = local_pt(board_hw, -0.18, bz0)
-    bp2 = local_pt(board_hw, -0.18, bz1)
-    bp3 = local_pt(-board_hw, -0.18, bz1)
-    add_sign_tile_box(bm, uv_layer, bp0, bp1, bp2, bp3, fwd, 0.36, trim_idx, sign_idx, sign_tile, double_sided=True)
+    bp0 = local_pt(-board_hw, -0.31, bz0)
+    bp1 = local_pt(board_hw, -0.31, bz0)
+    bp2 = local_pt(board_hw, -0.31, bz1)
+    bp3 = local_pt(-board_hw, -0.31, bz1)
+    add_sign_tile_box(bm, uv_layer, bp0, bp1, bp2, bp3, fwd, 0.62, trim_idx, sign_idx,
+                      sign_tile, panel="arch", double_sided=True)
     # 牌匾上下暖金霓虹边条 + 顶冠
     add_oriented_box(-board_hw - 0.15, board_hw + 0.15, -0.24, 0.24, bz0 - 0.10, bz0, neon_idx, 1.0)
     add_oriented_box(-board_hw - 0.15, board_hw + 0.15, -0.24, 0.24, bz1, bz1 + 0.12, neon_idx, 1.0)
     add_oriented_box(-1.1, 1.1, -0.22, 0.22, bz1 + 0.12, bz1 + 0.56, trim_idx, 0.6)
 
 
-def build_hero_landmarks_glb(terrain_grid, world):
+def build_hero_landmarks_glb(terrain_grid, world, crossovers):
     """导出独立英雄地标分块 monterey_landmarks.glb（跨街复古霓虹拱门等标志性建筑）"""
     clear_scene()
     mat_lib = create_material_library()
@@ -1424,11 +1840,14 @@ def build_hero_landmarks_glb(terrain_grid, world):
     fwd_x = -math.sin(sp_yaw)
     fwd_z = -math.cos(sp_yaw)
     arch1_xz = (sp_x + fwd_x * 19.5, sp_z + fwd_z * 19.5)
-    add_cannery_arch(bm, uv_layer, arch1_xz, sp_yaw, 4.6, terrain_grid, mat_slots, sign_tile=0)
+    add_cannery_arch(bm, uv_layer, arch1_xz, sp_yaw, 4.6, terrain_grid, mat_slots, sign_tile=len(SHOP_SIGNS))
 
     # 拱门 2：Cannery Row 南段核心商业街区入口拱门
     arch2_xz = (sp_x - fwd_x * 68.0, sp_z - fwd_z * 68.0)
-    add_cannery_arch(bm, uv_layer, arch2_xz, sp_yaw, 4.6, terrain_grid, mat_slots, sign_tile=1)
+    add_cannery_arch(bm, uv_layer, arch2_xz, sp_yaw, 4.6, terrain_grid, mat_slots, sign_tile=len(SHOP_SIGNS) + 1)
+    junctions, streets = build_road_spatial_index(world["roads"], world["intersections"])
+    for center_xz in crossovers:
+        add_historic_crossover(bm, uv_layer, center_xz, terrain_grid, streets, junctions, mat_slots)
 
     bm.normal_update()
     bm.to_mesh(mesh)
@@ -1444,8 +1863,8 @@ def build_hero_landmarks_glb(terrain_grid, world):
     return {
         "id": "landmarks",
         "file": f"res://assets/monterey/chunks/{fname}",
-        "buildings": 2,
-        "detailed": 2,
+        "buildings": 2 + len(crossovers),
+        "detailed": 2 + len(crossovers),
         "center_xz": [round(sp_x, 1), round(sp_z, 1)],
         "size_kb": size_kb,
     }
@@ -1462,15 +1881,34 @@ def main():
     if not land_polygons:
         raise ValueError("Monterey 缺少有效陆域多边形")
     terrain_grid = world["terrain"]
-    base_glb = build_terrain_and_roads_glb(terrain_grid, world["roads"], world["intersections"], land_polygons)
+    base_glb = "monterey_base_terrain_roads.glb"
+    if "--base-only" in args or "--rebuild-base" in args or not os.path.isfile(os.path.join(OUT_CHUNKS_DIR, base_glb)):
+        base_glb = build_terrain_and_roads_glb(terrain_grid, world["roads"], world["intersections"], land_polygons)
     if "--base-only" in args:
         return
 
     with open(os.path.join(COMPILED_DIR, "buildings.json"), "r", encoding="utf-8") as f:
         buildings_doc = json.load(f)
 
-    chunk_entries = build_building_chunks(buildings_doc["buildings"], terrain_grid)
-    landmark_entry = build_hero_landmarks_glb(terrain_grid, world)
+    buildings = []
+    crossovers = []
+    skipped = []
+    _, streets = build_road_spatial_index(world["roads"], world["intersections"])
+    for building in buildings_doc["buildings"]:
+        x, _, z = building["center"]
+        target = next((target for (sx, sz), target in CROSSOVERS if math.hypot(x - sx, z - sz) < .75), None)
+        if target is not None:
+            crossovers.append(target)
+        elif (any(str(building.get(key, "")).casefold() == "crossover" for key in ("type", "style", "roof"))
+              or building.get("is_crossover") or footprint_overlaps_traffic(building["footprint"], streets)):
+            skipped.append(building["id"])
+        else:
+            buildings.append(building)
+    print(f"[BLENDER] 过滤无支撑连廊和侵入车道的脚印 {len(skipped)} 个：{', '.join(skipped)}")
+    if len(crossovers) != len(CROSSOVERS):
+        raise ValueError("编译建筑数据缺少已知的历史连廊")
+    landmark_entry = build_hero_landmarks_glb(terrain_grid, world, crossovers)
+    chunk_entries = build_building_chunks(buildings, terrain_grid)
     chunk_entries.append(landmark_entry)
 
     index_doc = {
@@ -1480,7 +1918,7 @@ def main():
     index_path = os.path.join(OUT_DATA_DIR, "monterey_chunks_index.json")
     with open(index_path, "w", encoding="utf-8") as f:
         json.dump(index_doc, f, indent=2, ensure_ascii=False)
-    print(f"[BLENDER] M4 全部建城资产与英雄地标导出完毕！索引 -> {index_path}")
+    print(f"[BLENDER] M5 建筑与地标分块导出完毕。索引 -> {index_path}")
 
 
 if __name__ == "__main__":

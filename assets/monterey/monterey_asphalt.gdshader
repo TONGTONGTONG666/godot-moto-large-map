@@ -7,6 +7,7 @@ uniform sampler2D pavement : source_color, repeat_enable, filter_linear_mipmap_a
 uniform sampler2D pavement_normal : hint_normal, repeat_enable, filter_linear_mipmap_anisotropic;
 uniform sampler2D pavement_roughness : repeat_enable, filter_linear_mipmap_anisotropic;
 uniform float weather_rainfall = 0.0;
+uniform float night_level = 0.0;
 varying vec3 world_position;
 varying float grade;
 
@@ -30,10 +31,10 @@ void fragment() {
 		normal_map.xy += sin(at * 8.0 + TIME * 4.0) * (wet.y * weather_rainfall * 0.018);
 	}
 	ALBEDO = color;
-	ROUGHNESS = clamp(roughness, 0.03, 1.0);
+	ROUGHNESS = clamp(roughness - night_level * (0.10 + mottling * 0.07), 0.03, 1.0);
 	NORMAL_MAP = normal_map;
 	NORMAL_MAP_DEPTH = 0.68 * ride_weather_relief(wet);
-	SPECULAR = mix(0.42, 0.51, wet.y);
+	SPECULAR = mix(0.42 + night_level * 0.07, 0.55, wet.y);
 	CLEARCOAT = ride_ground_coat(wet, 0.035, grit);
 	CLEARCOAT_ROUGHNESS = ride_ground_coat_roughness(wet, footprint, grit);
 }

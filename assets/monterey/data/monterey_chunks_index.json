@@ -4,13 +4,13 @@
     {
       "id": "c_+0_+0",
       "file": "res://assets/monterey/chunks/buildings_c_+0_+0.glb",
-      "buildings": 11,
-      "detailed": 11,
+      "buildings": 9,
+      "detailed": 9,
       "center_xz": [
-        47.8,
-        106.3
+        50.8,
+        118.3
       ],
-      "size_kb": 2611
+      "size_kb": 3182
     },
     {
       "id": "c_+0_+1",
@@ -21,7 +21,7 @@
         61.7,
         284.9
       ],
-      "size_kb": 2260
+      "size_kb": 2904
     },
     {
       "id": "c_+0_+2",
@@ -32,7 +32,7 @@
         88.0,
         395.5
       ],
-      "size_kb": 3669
+      "size_kb": 4604
     },
     {
       "id": "c_+0_+3",
@@ -43,7 +43,7 @@
         61.4,
         522.8
       ],
-      "size_kb": 793
+      "size_kb": 998
     },
     {
       "id": "c_+0_-1",
@@ -54,7 +54,7 @@
         45.2,
         -20.2
       ],
-      "size_kb": 724
+      "size_kb": 731
     },
     {
       "id": "c_+1_+0",
@@ -65,7 +65,7 @@
         193.5,
         143.2
       ],
-      "size_kb": 345
+      "size_kb": 390
     },
     {
       "id": "c_+1_+1",
@@ -76,29 +76,29 @@
         221.9,
         257.1
       ],
-      "size_kb": 234
+      "size_kb": 287
     },
     {
       "id": "c_+1_+2",
       "file": "res://assets/monterey/chunks/buildings_c_+1_+2.glb",
-      "buildings": 10,
-      "detailed": 10,
+      "buildings": 9,
+      "detailed": 9,
       "center_xz": [
-        209.1,
-        401.6
+        204.5,
+        393.5
       ],
-      "size_kb": 3171
+      "size_kb": 2367
     },
     {
       "id": "c_+1_+3",
       "file": "res://assets/monterey/chunks/buildings_c_+1_+3.glb",
-      "buildings": 8,
+      "buildings": 7,
       "detailed": 2,
       "center_xz": [
-        241.3,
-        536.4
+        237.0,
+        535.7
       ],
-      "size_kb": 1446
+      "size_kb": 1693
     },
     {
       "id": "c_+2_+3",
@@ -109,7 +109,7 @@
         327.0,
         541.0
       ],
-      "size_kb": 135
+      "size_kb": 164
     },
     {
       "id": "c_-1_+0",
@@ -120,7 +120,7 @@
         -82.9,
         89.6
       ],
-      "size_kb": 2134
+      "size_kb": 2719
     },
     {
       "id": "c_-1_+1",
@@ -131,7 +131,7 @@
         -98.2,
         271.4
       ],
-      "size_kb": 3088
+      "size_kb": 3790
     },
     {
       "id": "c_-1_+2",
@@ -142,7 +142,7 @@
         -74.0,
         392.1
       ],
-      "size_kb": 4173
+      "size_kb": 5812
     },
     {
       "id": "c_-1_+3",
@@ -153,18 +153,18 @@
         -81.2,
         531.0
       ],
-      "size_kb": 2171
+      "size_kb": 2829
     },
     {
       "id": "c_-1_-1",
       "file": "res://assets/monterey/chunks/buildings_c_-1_-1.glb",
-      "buildings": 20,
-      "detailed": 20,
+      "buildings": 19,
+      "detailed": 19,
       "center_xz": [
-        -88.8,
-        -77.5
+        -91.8,
+        -79.5
       ],
-      "size_kb": 4240
+      "size_kb": 4815
     },
     {
       "id": "c_-1_-2",
@@ -175,18 +175,18 @@
         -116.8,
         -205.7
       ],
-      "size_kb": 3260
+      "size_kb": 3443
     },
     {
       "id": "c_-2_+0",
       "file": "res://assets/monterey/chunks/buildings_c_-2_+0.glb",
-      "buildings": 26,
-      "detailed": 26,
+      "buildings": 25,
+      "detailed": 25,
       "center_xz": [
-        -237.7,
-        71.1
+        -240.0,
+        67.6
       ],
-      "size_kb": 3435
+      "size_kb": 4277
     },
     {
       "id": "c_-2_+1",
@@ -197,7 +197,7 @@
         -263.5,
         250.2
       ],
-      "size_kb": 3440
+      "size_kb": 4664
     },
     {
       "id": "c_-2_+2",
@@ -208,7 +208,7 @@
         -234.8,
         392.4
       ],
-      "size_kb": 3174
+      "size_kb": 4571
     },
     {
       "id": "c_-2_+3",
@@ -219,7 +219,7 @@
         -254.2,
         518.2
       ],
-      "size_kb": 1194
+      "size_kb": 1956
     },
     {
       "id": "c_-2_-1",
@@ -230,7 +230,7 @@
         -246.2,
         -49.0
       ],
-      "size_kb": 2397
+      "size_kb": 3121
     },
     {
       "id": "c_-2_-2",
@@ -241,7 +241,7 @@
         -218.2,
         -234.6
       ],
-      "size_kb": 568
+      "size_kb": 684
     },
     {
       "id": "c_-2_-3",
@@ -252,7 +252,7 @@
         -297.9,
         -419.5
       ],
-      "size_kb": 427
+      "size_kb": 496
     },
     {
       "id": "c_-2_-4",
@@ -263,18 +263,18 @@
         -319.9,
         -503.0
       ],
-      "size_kb": 25
+      "size_kb": 42
     },
     {
       "id": "c_-3_+0",
       "file": "res://assets/monterey/chunks/buildings_c_-3_+0.glb",
-      "buildings": 34,
-      "detailed": 34,
+      "buildings": 33,
+      "detailed": 33,
       "center_xz": [
-        -407.7,
-        79.4
+        -410.3,
+        80.8
       ],
-      "size_kb": 4097
+      "size_kb": 5516
     },
     {
       "id": "c_-3_+1",
@@ -285,7 +285,7 @@
         -401.3,
         235.1
       ],
-      "size_kb": 4367
+      "size_kb": 6091
     },
     {
       "id": "c_-3_+2",
@@ -296,7 +296,7 @@
         -421.1,
         416.9
       ],
-      "size_kb": 1328
+      "size_kb": 2234
     },
     {
       "id": "c_-3_+3",
@@ -307,18 +307,18 @@
         -386.6,
         515.3
       ],
-      "size_kb": 377
+      "size_kb": 876
     },
     {
       "id": "c_-3_-1",
       "file": "res://assets/monterey/chunks/buildings_c_-3_-1.glb",
-      "buildings": 12,
-      "detailed": 12,
+      "buildings": 11,
+      "detailed": 11,
       "center_xz": [
-        -428.7,
-        -106.7
+        -436.6,
+        -108.5
       ],
-      "size_kb": 1468
+      "size_kb": 1767
     },
     {
       "id": "c_-3_-2",
@@ -329,7 +329,7 @@
         -440.9,
         -239.0
       ],
-      "size_kb": 2291
+      "size_kb": 2607
     },
     {
       "id": "c_-3_-3",
@@ -340,7 +340,7 @@
         -420.3,
         -398.4
       ],
-      "size_kb": 454
+      "size_kb": 723
     },
     {
       "id": "c_-3_-4",
@@ -351,7 +351,7 @@
         -366.1,
         -505.1
       ],
-      "size_kb": 48
+      "size_kb": 72
     },
     {
       "id": "c_-4_+0",
@@ -362,7 +362,7 @@
         -521.5,
         82.8
       ],
-      "size_kb": 1558
+      "size_kb": 2464
     },
     {
       "id": "c_-4_+1",
@@ -373,7 +373,7 @@
         -514.4,
         244.8
       ],
-      "size_kb": 765
+      "size_kb": 1377
     },
     {
       "id": "c_-4_+2",
@@ -384,7 +384,7 @@
         -521.0,
         401.7
       ],
-      "size_kb": 497
+      "size_kb": 1075
     },
     {
       "id": "c_-4_+3",
@@ -395,7 +395,7 @@
         -518.4,
         517.1
       ],
-      "size_kb": 183
+      "size_kb": 450
     },
     {
       "id": "c_-4_-1",
@@ -406,7 +406,7 @@
         -515.3,
         -70.7
       ],
-      "size_kb": 1213
+      "size_kb": 1822
     },
     {
       "id": "c_-4_-2",
@@ -417,7 +417,7 @@
         -523.4,
         -233.8
       ],
-      "size_kb": 1035
+      "size_kb": 1481
     },
     {
       "id": "c_-4_-3",
@@ -428,18 +428,18 @@
         -516.1,
         -366.5
       ],
-      "size_kb": 295
+      "size_kb": 662
     },
     {
       "id": "landmarks",
       "file": "res://assets/monterey/chunks/monterey_landmarks.glb",
-      "buildings": 2,
-      "detailed": 2,
+      "buildings": 6,
+      "detailed": 6,
       "center_xz": [
         -8.4,
         -8.6
       ],
-      "size_kb": 105
+      "size_kb": 529
     }
   ]
 }

@@ -110,7 +110,13 @@ func setup(world: Node3D, tour: Tour, town: Town, events: Events, speed_traps: S
 		_add(place)
 		if str(place.get("job_kind", "")) == "depot":
 			_city_stations.append(place)
-	if not "is_monterey" in world:
+	if "is_monterey" in world:
+		for landmark: Dictionary in world.landmarks:
+			var place := landmark.duplicate()
+			place.category = 1
+			place.minzoom = 0.0
+			_add(place)
+	else:
 		_add_frontier_places(world)
 
 func _add_frontier_places(world: Node3D) -> void:
@@ -167,7 +173,7 @@ func show_at(at: Vector3, yaw: float, tour_route: PackedVector3Array, axes: Vect
 	elif not Rect2(Vector2.ZERO,chart.size).has_point(chart.pointer):
 		chart.pointer = chart.size*.5
 	for place: Dictionary in places:
-		if place.category == 1:
+		if place.category == 1 and not "is_monterey" in _world:
 			place.visited = _tour.stamps.has(place.id)
 	_base_guidance = tour_route
 	_update_guidance()
